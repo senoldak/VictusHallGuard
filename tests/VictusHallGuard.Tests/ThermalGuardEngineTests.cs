@@ -1,0 +1,172 @@
+using VictusHallGuard.Models;
+using VictusHallGuard.Services.Guard;
+
+namespace VictusHallGuard.Tests;
+
+public sealed class ThermalGuardEngineTests
+{
+    private static TelemetrySnapshot MakeSnap(
+        DateTimeOffset ts,
+        double? cpuTemp,
+        bool isOnAc = true,
+        double idleSeconds = 0,
+        SensorHealth health = SensorHealth.Healthy) =>
+        new(
+            Timestamp: ts,
+            CpuTempC: cpuTemp,
+            CpuPackagePowerW: 35.0,
+            CpuClockMhz: 4000,
+            CpuLoadPercent: 50,
+            GpuTempC: 55,
+            GpuPowerW: 40,
+            GpuLoadPercent: 40,
+            GpuState: GpuState.Active,
+            IsOnAcPower: isOnAc,
+            BatteryPercent: 80,
+            IdleSeconds: idleSeconds,
+            IsCpuPowerCapped45W: false,
+            ActiveSource: "Test",
+            SensorHealth: health,
+            IsPawnIoInstalled: true,
+            IsHwInfoActive: false,
+            IsInResumeGracePeriod: false,
+            DiagnosticNote: null);
+
+    [Fact]
+    public void Never_Reports_Normal_When_Cpu_Sensor_Unavailable()
+    {
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig();
+        var d = engine.Evaluate(MakeSnap(DateTimeOffset.UtcNow, null, health: SensorHealth.Unavailable), cfg);
+
+        Assert.Equal(GuardState.SensorDegraded, d.State);
+        Assert.False(d.ShouldCapCpuBoost);
+        Assert.False(d.ShouldHibernateNow);
+    }
+
+    [Fact]
+    public void Transitions_Through_Warning_Critical_And_Emergency_With_Debounce()
+    {
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig
+        {
+            WarningTempC = 82,
+            WarningTriggerSeconds = 5,
+            CriticalTempC = 90,
+            CriticalTriggerSeconds = 5,
+            EmergencyTempC = 95,
+            EmergencyTriggerSeconds = 10,
+            EmergencyCountdownSeconds = 30
+        };
+
+        var t = new DateTimeOffset(2026, 12, 21, 20, 0, 0, TimeSpan.Zero);
+
+        // Brief spike (2s) must NOT trigger Warning
+        Assert.Equal(GuardState.Normal, engine.Evaluate(MakeSnap(t, 85), cfg).State);
+        Assert.Equal(GuardState.Normal, engine.Evaluate(MakeSnap(t.AddSeconds(2), 85), cfg).State);
+
+        // Sustained >=5s triggers Warning
+        Assert.Equal(GuardState.Warning, engine.Evaluate(MakeSnap(t.AddSeconds(5), 85), cfg).State);
+
+        // Sustained >=90C for 5s triggers Critical + Boost Cap
+        engine.Evaluate(MakeSnap(t.AddSeconds(6), 91), cfg);
+        var crit = engine.Evaluate(MakeSnap(t.AddSeconds(11), 91), cfg);
+        Assert.Equal(GuardState.Critical, crit.State);
+        Assert.True(crit.ShouldCapCpuBoost);
+
+        // Sustained >=95C for 10s triggers EmergencyCountdown
+        engine.Evaluate(MakeSnap(t.AddSeconds(12), 96), cfg);
+        var countdown = engine.Evaluate(MakeSnap(t.AddSeconds(22), 96), cfg);
+        Assert.Equal(GuardState.EmergencyCountdown, countdown.State);
+        Assert.True(countdown.ShouldShowEmergencyCountdown);
+        Assert.False(countdown.ShouldHibernateNow);
+
+        // After 30s countdown completes -> Hibernate now
+        var hibernate = engine.Evaluate(MakeSnap(t.AddSeconds(52), 96), cfg);
+        Assert.Equal(GuardState.EmergencyTriggered, hibernate.State);
+        Assert.True(hibernate.ShouldHibernateNow);
+    }
+
+    [Fact]
+    public void Idle_Unattended_Lid_Guard_Triggers_And_Cancels_On_User_Return()
+    {
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig { IdleHibernateBatteryMinutes = 10, EmergencyCountdownSeconds = 30 };
+        var t = new DateTimeOffset(2026, 12, 21, 20, 0, 0, TimeSpan.Zero);
+
+        // On battery, 10 min (600s) idle -> starts countdown
+        var d1 = engine.Evaluate(MakeSnap(t, 50, isOnAc: false, idleSeconds: 605), cfg);
+        Assert.Equal(GuardState.EmergencyCountdown, d1.State);
+        Assert.Equal(EmergencyReason.IdleUnattendedLidGuard, d1.EmergencyReason);
+        Assert.True(d1.ShouldShowEmergencyCountdown);
+
+        // User moves mouse (idleSeconds = 1) -> auto-cancels
+        var d2 = engine.Evaluate(MakeSnap(t.AddSeconds(5), 50, isOnAc: false, idleSeconds: 1), cfg);
+        Assert.Equal(GuardState.Normal, d2.State);
+        Assert.False(d2.ShouldShowEmergencyCountdown);
+    }
+
+    [Fact]
+    public void StayAwakeBypass_Suppresses_Idle_Hibernate()
+    {
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig { IdleHibernateAcMinutes = 5, StayAwakeBypass = true };
+        var d = engine.Evaluate(MakeSnap(DateTimeOffset.UtcNow, 55, isOnAc: true, idleSeconds: 3600), cfg);
+
+        Assert.Equal(GuardState.Normal, d.State);
+        Assert.False(d.ShouldShowEmergencyCountdown);
+    }
+
+    [Fact]
+    public void LowBattery_Triggers_Countdown_On_Battery_And_Cancels_When_Plugged_In()
+    {
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig { LowBatteryHibernatePercent = 8, EmergencyCountdownSeconds = 30 };
+        var t = new DateTimeOffset(2026, 12, 21, 20, 0, 0, TimeSpan.Zero);
+
+        var lowBatSnap = MakeSnap(t, 48, isOnAc: false) with { BatteryPercent = 7 };
+        var d1 = engine.Evaluate(lowBatSnap, cfg);
+        Assert.Equal(GuardState.EmergencyCountdown, d1.State);
+        Assert.Equal(EmergencyReason.LowBatteryGuard, d1.EmergencyReason);
+        Assert.True(d1.ShouldShowEmergencyCountdown);
+
+        // Plugged into charger -> auto-cancels
+        var acSnap = MakeSnap(t.AddSeconds(5), 48, isOnAc: true) with { BatteryPercent = 7 };
+        var d2 = engine.Evaluate(acSnap, cfg);
+        Assert.Equal(GuardState.Normal, d2.State);
+        Assert.False(d2.ShouldShowEmergencyCountdown);
+    }
+
+    [Fact]
+    public void BatteryCoolMode_Caps_Boost_Only_On_Battery()
+    {
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig { CapBoostOnBattery = true };
+        var t = DateTimeOffset.UtcNow;
+
+        Assert.True(engine.Evaluate(MakeSnap(t, 50, isOnAc: false), cfg).ShouldCapCpuBoost);
+        Assert.False(engine.Evaluate(MakeSnap(t.AddSeconds(2), 50, isOnAc: true), cfg).ShouldCapCpuBoost);
+    }
+
+    [Fact]
+    public void SessionStats_Tracks_Peaks_And_Resets_Cleanly()
+    {
+        var stats = new SessionStats();
+        var t = DateTimeOffset.UtcNow;
+        var normalDec = new GuardDecision(GuardState.Normal, EmergencyReason.None, false, false, false, "Normal");
+        var critDec = new GuardDecision(GuardState.Critical, EmergencyReason.None, true, false, false, "Critical");
+
+        stats.Record(MakeSnap(t, 52.0) with { CpuPackagePowerW = 20.0, GpuTempC = 45.0 }, normalDec, 2);
+        stats.Record(MakeSnap(t.AddSeconds(2), 91.5) with { CpuPackagePowerW = 44.9, GpuTempC = 71.0 }, critDec, 2);
+
+        Assert.Equal(52.0, stats.MinCpuTempC);
+        Assert.Equal(91.5, stats.MaxCpuTempC);
+        Assert.Equal(44.9, stats.MaxCpuPowerW);
+        Assert.Equal(71.0, stats.MaxGpuTempC);
+        Assert.Equal(1, stats.CriticalHitCount);
+
+        stats.Reset();
+        Assert.Null(stats.MaxCpuTempC);
+        Assert.Equal(0, stats.CriticalHitCount);
+    }
+}

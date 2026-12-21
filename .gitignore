@@ -1,0 +1,22 @@
+# .NET build outputs
+bin/
+obj/
+publish_tmp/
+build_verify/
+build_verify_tests/
+*.user
+*.suo
+*.cache
+*.log
+*.tmp
+
+# Published standalone executable (distribute via GitHub Releases)
+VictusHallGuard.exe
+
+# IDE & OS
+.vs/
+.vscode/
+.idea/
+.impeccable/
+Thumbs.db
+Desktop.ini
