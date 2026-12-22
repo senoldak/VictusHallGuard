@@ -12,11 +12,21 @@ public sealed class ThermalGuardEngine
     private GuardState _state = GuardState.Normal;
     private EmergencyReason _emergencyReason = EmergencyReason.None;
 
+    public const double IdleHotGpuTempC = 70.0;
+    public const double IdleHotGpuMaxLoadPercent = 5.0;
+    public const int IdleHotGpuTriggerSeconds = 20;
+
+    public const double BatteryLeakMinDischargeW = 25.0;
+    public const double BatteryLeakMaxCpuPowerW = 12.0;
+    public const int BatteryLeakTriggerSeconds = 20;
+
     private DateTimeOffset? _aboveWarningSince;
     private DateTimeOffset? _belowWarningRecoverySince;
     private DateTimeOffset? _aboveCriticalSince;
     private DateTimeOffset? _belowCriticalRecoverySince;
     private DateTimeOffset? _aboveEmergencySince;
+    private DateTimeOffset? _idleHotGpuSince;
+    private DateTimeOffset? _batteryLeakSince;
     private DateTimeOffset? _countdownStartedAt;
     private DateTimeOffset _emergencySnoozedUntil = DateTimeOffset.MinValue;
     private DateTimeOffset _idleSnoozedUntil = DateTimeOffset.MinValue;
@@ -46,6 +56,8 @@ public sealed class ThermalGuardEngine
         _aboveCriticalSince = null;
         _belowCriticalRecoverySince = null;
         _aboveEmergencySince = null;
+        _idleHotGpuSince = null;
+        _batteryLeakSince = null;
         _countdownStartedAt = null;
     }
 
@@ -276,18 +288,71 @@ public sealed class ThermalGuardEngine
             }
         }
 
-        bool capBoost = (_state == GuardState.Critical && config.EnableBoostCapOnCritical) || batteryCoolCap;
-        string message = _state switch
+        // 6.5) Diagnostic warning for an idle dGPU stuck hot in D0/P3 (never triggers boost cap or hibernate)
+        bool idleHotGpuActive = false;
+        if (snapshot.GpuState == GpuState.Active &&
+            snapshot.GpuTempC is >= IdleHotGpuTempC &&
+            (snapshot.GpuLoadPercent ?? 0.0) <= IdleHotGpuMaxLoadPercent)
         {
-            GuardState.Critical => $"KRİTİK ({temp:F1}°C): CPU Turbo/Boost sınırlandı ({config.CriticalMaxProcessorStatePercent}%).",
-            GuardState.Warning => $"UYARI ({temp:F1}°C): Yüksek sıcaklık izleniyor.",
-            _ => snapshot.IsCpuPowerCapped45W
-                ? $"Normal ({temp:F1}°C) • 45W STAPM fail-safe aktif"
-                : $"Normal ({temp:F1}°C)"
-        };
+            _idleHotGpuSince ??= now;
+            idleHotGpuActive = (now - _idleHotGpuSince.Value).TotalSeconds >= IdleHotGpuTriggerSeconds;
+        }
+        else
+        {
+            _idleHotGpuSince = null;
+        }
+
+        // 6.6) Diagnostic warning for hidden battery power leak (e.g. high discharge while CPU is idle)
+        bool batteryLeakActive = false;
+        if (!snapshot.IsOnAcPower &&
+            snapshot.BatteryDischargeW is >= BatteryLeakMinDischargeW &&
+            (snapshot.CpuPackagePowerW ?? 0.0) <= BatteryLeakMaxCpuPowerW)
+        {
+            _batteryLeakSince ??= now;
+            batteryLeakActive = (now - _batteryLeakSince.Value).TotalSeconds >= BatteryLeakTriggerSeconds;
+        }
+        else
+        {
+            _batteryLeakSince = null;
+        }
+
+        bool capBoost = (_state == GuardState.Critical && config.EnableBoostCapOnCritical) || batteryCoolCap;
+        var effectiveState = _state == GuardState.Normal && (idleHotGpuActive || batteryLeakActive)
+            ? GuardState.Warning
+            : _state;
+
+        string message;
+        if (_state == GuardState.Normal && idleHotGpuActive)
+        {
+            message = $"UYARI: dGPU boşta sıcak ({snapshot.GpuTempC:F0}°C, %{snapshot.GpuLoadPercent ?? 0:F0}) — D3Cold uykusuna geçmiyor.";
+        }
+        else if (_state == GuardState.Normal && batteryLeakActive)
+        {
+            message = $"UYARI: Yüksek pil tüketimi ({snapshot.BatteryDischargeW:F0} W), CPU sadece {snapshot.CpuPackagePowerW ?? 0:F0} W — dGPU veya arka plan kaçağı.";
+        }
+        else
+        {
+            message = _state switch
+            {
+                GuardState.Critical => $"KRİTİK ({temp:F1}°C): CPU Turbo/Boost sınırlandı ({config.CriticalMaxProcessorStatePercent}%).",
+                GuardState.Warning => $"UYARI ({temp:F1}°C): Yüksek sıcaklık izleniyor.",
+                _ => snapshot.IsCpuPowerCapped45W
+                    ? $"Normal ({temp:F1}°C) • 45W STAPM fail-safe aktif"
+                    : $"Normal ({temp:F1}°C)"
+            };
+
+            if (idleHotGpuActive)
+            {
+                message += $" • dGPU {snapshot.GpuTempC:F0}°C boşta";
+            }
+            else if (batteryLeakActive)
+            {
+                message += $" • Pil {snapshot.BatteryDischargeW:F0}W";
+            }
+        }
 
         return new GuardDecision(
-            State: _state,
+            State: effectiveState,
             EmergencyReason: EmergencyReason.None,
             ShouldCapCpuBoost: capBoost,
             ShouldShowEmergencyCountdown: false,

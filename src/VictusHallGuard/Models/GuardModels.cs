@@ -65,7 +65,8 @@ public sealed class AppConfig
     public int CriticalMaxProcessorStatePercent { get; set; } = 99;
 
     // v2 features
-    public bool CapBoostOnBattery { get; set; } = false;
+    public bool CapBoostOnBattery { get; set; } = true;
+    public bool UsePerfBoostModeDisable { get; set; } = true;
     public int LowBatteryHibernatePercent { get; set; } = 8;
     public bool EnableCriticalAudioAlert { get; set; } = true;
     public bool EnableGlobalHotkeys { get; set; } = true;
@@ -154,7 +155,8 @@ public sealed record RawTelemetryReading(
     bool IsHwInfoActive,
     bool IsInResumeGracePeriod,
     int? CpuFanRpm = null,
-    int? GpuFanRpm = null
+    int? GpuFanRpm = null,
+    double? BatteryDischargeW = null
 );
 
 public sealed record TelemetrySnapshot(
@@ -178,7 +180,8 @@ public sealed record TelemetrySnapshot(
     bool IsInResumeGracePeriod,
     string? DiagnosticNote,
     int? CpuFanRpm = null,
-    int? GpuFanRpm = null
+    int? GpuFanRpm = null,
+    double? BatteryDischargeW = null
 );
 
 public sealed record GuardDecision(

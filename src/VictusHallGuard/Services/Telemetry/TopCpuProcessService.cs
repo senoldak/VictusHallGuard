@@ -4,6 +4,8 @@ namespace VictusHallGuard.Services.Telemetry;
 
 public sealed record TopCpuProcessInfo(int Pid, string Name, double CpuPercent);
 
+public sealed record GroupedCpuProcessInfo(string Name, int Count, int? SinglePid, double TotalCpuPercent);
+
 /// <summary>
 /// Lightweight delta-based CPU consumer sampler with strict Windows system-process protection.
 /// Never kills protected OS or guard processes and validates PID+Name before termination.
@@ -116,6 +118,34 @@ public sealed class TopCpuProcessService
 
         return results
             .OrderByDescending(r => r.CpuPercent)
+            .Take(Math.Max(1, maxCount))
+            .ToList();
+    }
+
+    public IReadOnlyList<GroupedCpuProcessInfo> SampleTopGrouped(int maxCount = 3, double minCpuPercent = 1.0)
+    {
+        var raw = SampleTop(maxCount: 64, minCpuPercent: 0.5);
+        return GroupByName(raw, maxCount, minCpuPercent);
+    }
+
+    public static IReadOnlyList<GroupedCpuProcessInfo> GroupByName(
+        IEnumerable<TopCpuProcessInfo> items,
+        int maxCount = 3,
+        double minCpuPercent = 1.0)
+    {
+        return items
+            .GroupBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                var list = g.ToList();
+                return new GroupedCpuProcessInfo(
+                    Name: list[0].Name,
+                    Count: list.Count,
+                    SinglePid: list.Count == 1 ? list[0].Pid : null,
+                    TotalCpuPercent: list.Sum(x => x.CpuPercent));
+            })
+            .Where(g => g.TotalCpuPercent >= minCpuPercent)
+            .OrderByDescending(g => g.TotalCpuPercent)
             .Take(Math.Max(1, maxCount))
             .ToList();
     }

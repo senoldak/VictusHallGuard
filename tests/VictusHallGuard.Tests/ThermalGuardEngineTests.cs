@@ -156,17 +156,73 @@ public sealed class ThermalGuardEngineTests
         var normalDec = new GuardDecision(GuardState.Normal, EmergencyReason.None, false, false, false, "Normal");
         var critDec = new GuardDecision(GuardState.Critical, EmergencyReason.None, true, false, false, "Critical");
 
-        stats.Record(MakeSnap(t, 52.0) with { CpuPackagePowerW = 20.0, GpuTempC = 45.0 }, normalDec, 2);
-        stats.Record(MakeSnap(t.AddSeconds(2), 91.5) with { CpuPackagePowerW = 44.9, GpuTempC = 71.0 }, critDec, 2);
+        stats.Record(MakeSnap(t, 52.0) with { CpuPackagePowerW = 20.0, GpuTempC = 45.0, BatteryDischargeW = 15.0 }, normalDec, 2);
+        stats.Record(MakeSnap(t.AddSeconds(2), 91.5) with { CpuPackagePowerW = 44.9, GpuTempC = 71.0, BatteryDischargeW = 36.2 }, critDec, 2);
 
         Assert.Equal(52.0, stats.MinCpuTempC);
         Assert.Equal(91.5, stats.MaxCpuTempC);
         Assert.Equal(44.9, stats.MaxCpuPowerW);
         Assert.Equal(71.0, stats.MaxGpuTempC);
+        Assert.Equal(36.2, stats.MaxBatteryDischargeW);
         Assert.Equal(1, stats.CriticalHitCount);
 
         stats.Reset();
         Assert.Null(stats.MaxCpuTempC);
+        Assert.Null(stats.MaxBatteryDischargeW);
         Assert.Equal(0, stats.CriticalHitCount);
+    }
+
+    [Fact]
+    public void Warns_When_Dgpu_Is_Hot_And_Idle_Sustained_Without_Boost_Cap_Or_Hibernate()
+    {
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig();
+        var t = new DateTimeOffset(2026, 12, 22, 16, 0, 0, TimeSpan.Zero);
+
+        var idleHot = MakeSnap(t, 55.0) with { GpuTempC = 75.0, GpuLoadPercent = 0.0, GpuState = GpuState.Active };
+
+        // Before 20s debounce -> stays Normal
+        Assert.Equal(GuardState.Normal, engine.Evaluate(idleHot, cfg).State);
+        Assert.Equal(GuardState.Normal, engine.Evaluate(idleHot with { Timestamp = t.AddSeconds(10) }, cfg).State);
+
+        // At 20s -> Warning diagnostic message, NO boost cap, NO hibernate
+        var warn = engine.Evaluate(idleHot with { Timestamp = t.AddSeconds(20) }, cfg);
+        Assert.Equal(GuardState.Warning, warn.State);
+        Assert.Contains("dGPU", warn.StatusMessage);
+        Assert.False(warn.ShouldCapCpuBoost);
+        Assert.False(warn.ShouldShowEmergencyCountdown);
+        Assert.False(warn.ShouldHibernateNow);
+
+        // Under actual GPU load (80%) -> warning clears immediately
+        var loadedHot = idleHot with { Timestamp = t.AddSeconds(25), GpuLoadPercent = 80.0 };
+        var normal = engine.Evaluate(loadedHot, cfg);
+        Assert.Equal(GuardState.Normal, normal.State);
+    }
+
+    [Fact]
+    public void Warns_On_Sustained_Battery_Power_Leak_When_Cpu_Is_Idle()
+    {
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig { CapBoostOnBattery = false };
+        var t = new DateTimeOffset(2026, 12, 22, 16, 30, 0, TimeSpan.Zero);
+
+        var leak = MakeSnap(t, 52.0, isOnAc: false) with
+        {
+            CpuPackagePowerW = 7.0,
+            BatteryDischargeW = 36.0,
+            GpuTempC = null,
+            GpuState = GpuState.D3ColdOrSleeping
+        };
+
+        Assert.Equal(GuardState.Normal, engine.Evaluate(leak, cfg).State);
+        var warn = engine.Evaluate(leak with { Timestamp = t.AddSeconds(20) }, cfg);
+        Assert.Equal(GuardState.Warning, warn.State);
+        Assert.Contains("36 W", warn.StatusMessage);
+        Assert.False(warn.ShouldCapCpuBoost);
+        Assert.False(warn.ShouldHibernateNow);
+
+        // Plugged into AC -> clears immediately
+        var onAc = leak with { Timestamp = t.AddSeconds(25), IsOnAcPower = true };
+        Assert.Equal(GuardState.Normal, engine.Evaluate(onAc, cfg).State);
     }
 }

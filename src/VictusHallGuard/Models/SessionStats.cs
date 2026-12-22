@@ -11,6 +11,7 @@ public sealed class SessionStats
     public double? MaxCpuTempC { get; private set; }
     public double? MaxCpuPowerW { get; private set; }
     public double? MaxGpuTempC { get; private set; }
+    public double? MaxBatteryDischargeW { get; private set; }
     public int CriticalHitCount { get; private set; }
     public double Capped45WSeconds { get; private set; }
 
@@ -34,6 +35,11 @@ public sealed class SessionStats
             MaxGpuTempC = MaxGpuTempC.HasValue ? Math.Max(MaxGpuTempC.Value, s.GpuTempC.Value) : s.GpuTempC.Value;
         }
 
+        if (s.BatteryDischargeW.HasValue)
+        {
+            MaxBatteryDischargeW = MaxBatteryDischargeW.HasValue ? Math.Max(MaxBatteryDischargeW.Value, s.BatteryDischargeW.Value) : s.BatteryDischargeW.Value;
+        }
+
         if (d.State == GuardState.Critical && _previousState != GuardState.Critical)
         {
             CriticalHitCount++;
@@ -54,6 +60,7 @@ public sealed class SessionStats
         MaxCpuTempC = null;
         MaxCpuPowerW = null;
         MaxGpuTempC = null;
+        MaxBatteryDischargeW = null;
         CriticalHitCount = 0;
         Capped45WSeconds = 0;
         _previousState = GuardState.Normal;

@@ -23,6 +23,8 @@ public sealed class CompositeTelemetryService : IDisposable
     private readonly PerformanceCounter? _cpuLoadCounter;
 
     private DateTimeOffset _resumeGraceUntil = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastBatteryDischargePoll = DateTimeOffset.MinValue;
+    private double? _cachedBatteryDischargeW;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct LastInputInfo
@@ -93,6 +95,7 @@ public sealed class CompositeTelemetryService : IDisposable
         double? gpuLoad = nvml.LoadPercent ?? hwInfo.GpuLoadPercent;
 
         var (isOnAc, batteryPct) = ReadPowerStatus();
+        double? batteryDischargeW = ReadBatteryDischargeWattsThrottled(isOnAc, now);
         double idleSeconds = ReadIdleSeconds();
         var fans = _hpFanReader.ReadThrottled(now, allowQuery: includeReadOnlyFans && !inGrace);
 
@@ -113,7 +116,8 @@ public sealed class CompositeTelemetryService : IDisposable
             IsHwInfoActive: hwInfo.IsActive,
             IsInResumeGracePeriod: inGrace,
             CpuFanRpm: fans.CpuFanRpm,
-            GpuFanRpm: fans.GpuFanRpm
+            GpuFanRpm: fans.GpuFanRpm,
+            BatteryDischargeW: batteryDischargeW
         );
 
         return _sanityFilter.Process(raw, config.SensorStaleTimeoutSeconds);
@@ -154,6 +158,50 @@ public sealed class CompositeTelemetryService : IDisposable
         {
             return null;
         }
+    }
+
+    private double? ReadBatteryDischargeWattsThrottled(bool isOnAc, DateTimeOffset now)
+    {
+        if (isOnAc)
+        {
+            _cachedBatteryDischargeW = null;
+            return null;
+        }
+
+        if ((now - _lastBatteryDischargePoll).TotalSeconds < 4.0)
+        {
+            return _cachedBatteryDischargeW;
+        }
+
+        _lastBatteryDischargePoll = now;
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT DischargeRate, PowerOnline FROM BatteryStatus");
+            foreach (ManagementObject obj in searcher.Get())
+            {
+                using (obj)
+                {
+                    if (obj["PowerOnline"] is bool online && online)
+                    {
+                        _cachedBatteryDischargeW = null;
+                        return null;
+                    }
+
+                    if (obj["DischargeRate"] is uint mw && mw > 0 && mw <= 150_000)
+                    {
+                        _cachedBatteryDischargeW = mw / 1000.0;
+                        return _cachedBatteryDischargeW;
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Battery WMI unavailable; keep null safely.
+        }
+
+        _cachedBatteryDischargeW = null;
+        return null;
     }
 
     private static (bool IsOnAc, int? BatteryPercent) ReadPowerStatus()

@@ -24,7 +24,8 @@ On the HP Victus 16 series, the Hall (lid) sensor and the chassis/heatpipe IR se
 ### Zero-`WinRing0` Multi-Layer Telemetry
 - **HWiNFO64 Shared Memory:** Driverless primary source when HWiNFO64 is running.
 - **Signed `PawnIO` Driver:** Native `LibreHardwareMonitorLib` integration for AMD `Ryzen 7 7840HS` `Tctl/Tdie` and Package Power without `WinRing0`.
-- **Optimus `D3Cold`-Safe `NVML`:** Reads NVIDIA RTX 4060 metrics without waking a sleeping dGPU (`0 W` idle preserved, no phantom fan spin) and filters out spurious `588 W` `D3Cold` spikes.
+- **Optimus `D3Cold`-Safe `NVML`:** Reads NVIDIA RTX 4060 metrics without waking a sleeping dGPU (`0 W` idle preserved, no phantom fan spin), shuts down the NVML handle whenever the GPU enters `D3Cold`, and filters out spurious `588 W` power glitches without hiding real elevated GPU temperatures.
+- **Zero-Wake Battery & dGPU Diagnostics:** Tracks live battery discharge rate (`W`) via Windows WMI (`BatteryStatus.DischargeRate`) and flags background processes holding VRAM handles on the dGPU without calling `nvml.dll` or `nvidia-smi`.
 
 ### Zero-EC-Write Safety
 - Never writes to Embedded Controller (EC) or fan control registers—zero conflict with `HPOmenCap` or BIOS fan curves.
@@ -37,13 +38,15 @@ On the HP Victus 16 series, the Hall (lid) sensor and the chassis/heatpipe IR se
 
 ### Forgotten-Lid & Low-Battery Protection
 - **Idle Auto-Hibernate:** Triggers a cancellable countdown to `S4` Hibernate after **10 min on battery** or **20 min on AC**, with a one-click **Bypass** toggle for long downloads or renders.
-- **Low-Battery Failsafe:** Automatically hibernates (`S4`) below **8% battery**, plus an optional **Cool Battery Mode**.
+- **Low-Battery Failsafe:** Automatically hibernates (`S4`) below **8% battery**.
+- **Cool Battery Mode (Enabled by Default):** Caps CPU Boost on battery using `PROCTHROTTLEMAX = 99%` and `PERFBOOSTMODE = 0` via the crash-safe Power Journal (automatically restored on AC, settings toggle, exit, or crash recovery).
+- **Idle-Hot dGPU & Battery-Leak Warnings:** Raises non-destructive diagnostic warnings (with a 5-minute tray balloon cooldown) if the dGPU stays hot while idle (`>= 70°C`, `<= 5%` load for 20s) or if battery drain stays high while CPU power is low (`>= 25 W` discharge, `<= 12 W` CPU for 20s).
 
 ### Daily Usability & Live Controls
 - **Live System Tray Icon:** Displays real-time 2-digit CPU temperature directly in the taskbar.
 - **Floating Mini HUD:** Compact, always-on-top overlay for at-a-glance thermal and power monitoring.
-- **Top 3 CPU Consumers:** Live process strip with safe manual termination for runaway background tasks.
-- **Session Peak Stats:** Tracks `Max CPU`, `Max W`, `Max GPU`, and critical event counts.
+- **Top 3 CPU Consumers:** Live grouped process strip (e.g., `chrome ×2 6%`) with safe manual termination for single-PID background tasks.
+- **Session Peak Stats:** Tracks `Max CPU`, `Max W`, `Max GPU`, `Max Pil W`, and critical event counts.
 - **Global Hotkeys:**
   - `Ctrl + Alt + H` — 5-second safe Hibernate (`S4`)
   - `Ctrl + Alt + M` — Turn display off immediately
@@ -56,7 +59,7 @@ On the HP Victus 16 series, the Hall (lid) sensor and the chassis/heatpipe IR se
 1. **Install a CPU Telemetry Backend (One-Time Setup — Pick One):**
    - **Recommended:** Install the officially signed **PawnIO** driver from [pawnio.eu](https://pawnio.eu).
    - **Alternative:** If you already use `HWiNFO64`, enable *Settings → Shared Memory Support*.
-2. **Run:** Launch `VictusHallGuard.exe` as **Administrator**.
+2. **Run:** Launch `VictusHallGuard.exe` (automatically requests Administrator privileges via embedded `app.manifest` so `PawnIO` telemetry works out of the box).
 3. **Configure Startup (Optional):** Open **Settings** inside the app to enable Windows Startup and create Desktop/Start Menu shortcuts.
 
 ---

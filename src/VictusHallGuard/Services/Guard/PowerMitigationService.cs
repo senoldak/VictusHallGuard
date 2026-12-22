@@ -12,7 +12,9 @@ public sealed record PowerJournalEntry(
     string SchemeGuid,
     int OriginalAcMaxProcPercent,
     int OriginalDcMaxProcPercent,
-    DateTimeOffset CapturedAtUtc
+    DateTimeOffset CapturedAtUtc,
+    int? OriginalAcBoostMode = null,
+    int? OriginalDcBoostMode = null
 );
 
 public interface IPowerCommandRunner
@@ -60,6 +62,7 @@ public sealed class PowerMitigationService : IDisposable
 {
     private const string SubProcessorGuid = "54533251-82be-4824-96c1-47b60b740d00";
     private const string ProcThrottleMaxGuid = "bc5038f7-23e0-4960-96da-33abaf5935ec";
+    private const string PerfBoostModeGuid = "be337238-0d82-4146-a960-4f3749d470c7";
 
     private static readonly Regex GuidRegex = new(
         @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
@@ -120,7 +123,7 @@ public sealed class PowerMitigationService : IDisposable
         }
     }
 
-    public bool ApplyBoostCap(int maxProcessorPercent)
+    public bool ApplyBoostCap(int maxProcessorPercent, bool disablePerfBoost = false)
     {
         if (_activeJournal is not null)
         {
@@ -134,8 +137,15 @@ public sealed class PowerMitigationService : IDisposable
             return false;
         }
 
-        var (acOrig, dcOrig) = QueryCurrentProcThrottleMax(schemeGuid);
-        var entry = new PowerJournalEntry(schemeGuid, acOrig, dcOrig, DateTimeOffset.UtcNow);
+        var (acOrig, dcOrig) = QueryCurrentSettingPair(schemeGuid, ProcThrottleMaxGuid, 5, 100, 100);
+        int? acBoostOrig = null;
+        int? dcBoostOrig = null;
+        if (disablePerfBoost)
+        {
+            (acBoostOrig, dcBoostOrig) = QueryCurrentSettingPair(schemeGuid, PerfBoostModeGuid, 0, 6, 2);
+        }
+
+        var entry = new PowerJournalEntry(schemeGuid, acOrig, dcOrig, DateTimeOffset.UtcNow, acBoostOrig, dcBoostOrig);
 
         // Write crash-recovery journal BEFORE mutating Windows power plan.
         WriteJournalAtomic(entry);
@@ -143,6 +153,12 @@ public sealed class PowerMitigationService : IDisposable
 
         _runner.RunPowerCfg($"/setacvalueindex {schemeGuid} {SubProcessorGuid} {ProcThrottleMaxGuid} {maxProcessorPercent}");
         _runner.RunPowerCfg($"/setdcvalueindex {schemeGuid} {SubProcessorGuid} {ProcThrottleMaxGuid} {maxProcessorPercent}");
+        if (disablePerfBoost)
+        {
+            _runner.RunPowerCfg($"/setacvalueindex {schemeGuid} {SubProcessorGuid} {PerfBoostModeGuid} 0");
+            _runner.RunPowerCfg($"/setdcvalueindex {schemeGuid} {SubProcessorGuid} {PerfBoostModeGuid} 0");
+        }
+
         _runner.RunPowerCfg($"/setactive {schemeGuid}");
         return true;
     }
@@ -193,6 +209,14 @@ public sealed class PowerMitigationService : IDisposable
     {
         _runner.RunPowerCfg($"/setacvalueindex {entry.SchemeGuid} {SubProcessorGuid} {ProcThrottleMaxGuid} {entry.OriginalAcMaxProcPercent}");
         _runner.RunPowerCfg($"/setdcvalueindex {entry.SchemeGuid} {SubProcessorGuid} {ProcThrottleMaxGuid} {entry.OriginalDcMaxProcPercent}");
+        if (entry.OriginalAcBoostMode.HasValue)
+        {
+            _runner.RunPowerCfg($"/setacvalueindex {entry.SchemeGuid} {SubProcessorGuid} {PerfBoostModeGuid} {entry.OriginalAcBoostMode.Value}");
+        }
+        if (entry.OriginalDcBoostMode.HasValue)
+        {
+            _runner.RunPowerCfg($"/setdcvalueindex {entry.SchemeGuid} {SubProcessorGuid} {PerfBoostModeGuid} {entry.OriginalDcBoostMode.Value}");
+        }
         _runner.RunPowerCfg($"/setactive {entry.SchemeGuid}");
     }
 
@@ -208,12 +232,12 @@ public sealed class PowerMitigationService : IDisposable
         return match.Success ? match.Value : null;
     }
 
-    private (int AcPercent, int DcPercent) QueryCurrentProcThrottleMax(string schemeGuid)
+    private (int AcValue, int DcValue) QueryCurrentSettingPair(string schemeGuid, string settingGuid, int minVal, int maxVal, int defaultVal)
     {
-        var (exit, output) = _runner.RunPowerCfg($"/q {schemeGuid} {SubProcessorGuid} {ProcThrottleMaxGuid}");
+        var (exit, output) = _runner.RunPowerCfg($"/q {schemeGuid} {SubProcessorGuid} {settingGuid}");
         if (exit != 0 || string.IsNullOrWhiteSpace(output))
         {
-            return (100, 100);
+            return (defaultVal, defaultVal);
         }
 
         var hexValues = new List<int>();
@@ -227,7 +251,7 @@ public sealed class PowerMitigationService : IDisposable
             var match = HexValueRegex.Match(line);
             if (match.Success &&
                 int.TryParse(match.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int val) &&
-                val is >= 5 and <= 100)
+                val >= minVal && val <= maxVal)
             {
                 hexValues.Add(val);
             }
@@ -239,7 +263,7 @@ public sealed class PowerMitigationService : IDisposable
             return (hexValues[^2], hexValues[^1]);
         }
 
-        return (100, 100);
+        return (defaultVal, defaultVal);
     }
 
     private void WriteJournalAtomic(PowerJournalEntry entry)

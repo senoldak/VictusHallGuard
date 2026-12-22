@@ -355,6 +355,7 @@
 
                                     <CheckBox x:Name="BoostCapCheck" Content="Kritikte CPU Turbo/Boost sınırla (%99)" Style="{StaticResource SwissSwitch}" Margin="0,0,0,14"/>
                                     <CheckBox x:Name="BatteryCoolCheck" Content="Pildeyken Boost sınırla (Serin Mod)" Style="{StaticResource SwissSwitch}" Margin="0,0,0,14"/>
+                                    <CheckBox x:Name="PerfBoostDisableCheck" Content="CPU Boost tamamen kapat (PERFBOOSTMODE=0)" Style="{StaticResource SwissSwitch}" Margin="0,0,0,14"/>
                                     <CheckBox x:Name="AutoHibernateCheck" Content="Acil sıcaklıkta 30 sn sonra Hibernate (S4)" Style="{StaticResource SwissSwitch}" Margin="0,0,0,14"/>
                                     <CheckBox x:Name="IdleGuardCheck" Content="Unutulan kapak (boşta kalma) koruması" Style="{StaticResource SwissSwitch}" Margin="0,0,0,14"/>
                                     <CheckBox x:Name="AudioAlertCheck" Content="Kritik sıcaklıkta hafif sesli uyarı (90°C+)" Style="{StaticResource SwissSwitch}" Margin="0,0,0,14"/>

@@ -79,7 +79,10 @@ public partial class FloatingWidgetWindow : Window
         if (s.GpuTempC.HasValue)
         {
             GpuTempText.Text = $"{s.GpuTempC.Value:F0}°";
-            GpuTempText.Foreground = BrushFromHex("#60A5FA");
+            string gpuHex = s.GpuTempC.Value >= 80.0 ? "#EF4444"
+                : s.GpuTempC.Value >= 70.0 ? "#FBBF24"
+                : "#60A5FA";
+            GpuTempText.Foreground = BrushFromHex(gpuHex);
         }
         else
         {

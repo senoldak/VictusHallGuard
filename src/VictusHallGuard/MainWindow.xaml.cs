@@ -28,6 +28,7 @@ public partial class MainWindow : Window
     private readonly JsonlEventLogger _logger;
     private readonly SessionStats _sessionStats = new();
     private readonly TopCpuProcessService _topCpu = new();
+    private readonly GpuWakeAuditService _gpuWakeAudit = new();
     private readonly SystemIntegrationService _integration = new();
     private readonly GlobalHotkeyService _hotkeys;
     private readonly DispatcherTimer _pollTimer;
@@ -41,6 +42,7 @@ public partial class MainWindow : Window
 
     private double? _lastCpuTemp;
     private GuardState _lastLoggedState = GuardState.Normal;
+    private DateTimeOffset _lastBalloonAtUtc = DateTimeOffset.MinValue;
     private bool _isExiting;
     private bool _countdownOpen;
     private System.Drawing.Color? _lastTrayColor;
@@ -144,9 +146,10 @@ public partial class MainWindow : Window
 
         if (decision.ShouldCapCpuBoost && !_power.IsBoostCapped)
         {
-            if (_power.ApplyBoostCap(_config.CriticalMaxProcessorStatePercent))
+            if (_power.ApplyBoostCap(_config.CriticalMaxProcessorStatePercent, _config.UsePerfBoostModeDisable))
             {
-                AppendEvent("WARN", "Mitigation", $"CPU Boost sınırlandı (Max {_config.CriticalMaxProcessorStatePercent}%).", snapshot.CpuTempC, snapshot.CpuPackagePowerW, snapshot.GpuTempC, decision.State);
+                string modeNote = _config.UsePerfBoostModeDisable ? " + Boost kapalı" : "";
+                AppendEvent("WARN", "Mitigation", $"CPU Boost sınırlandı (Max {_config.CriticalMaxProcessorStatePercent}%{modeNote}).", snapshot.CpuTempC, snapshot.CpuPackagePowerW, snapshot.GpuTempC, decision.State);
             }
         }
         else if (!decision.ShouldCapCpuBoost && _power.IsBoostCapped)
@@ -165,6 +168,14 @@ public partial class MainWindow : Window
             string sev = decision.State is GuardState.Critical or GuardState.EmergencyCountdown or GuardState.EmergencyTriggered ? "CRIT"
                 : decision.State is GuardState.Warning or GuardState.SensorDegraded ? "WARN" : "INFO";
             AppendEvent(sev, "State", decision.StatusMessage, snapshot.CpuTempC, snapshot.CpuPackagePowerW, snapshot.GpuTempC, decision.State);
+            if (!windowVisible &&
+                decision.State is GuardState.Warning or GuardState.Critical &&
+                (DateTimeOffset.UtcNow - _lastBalloonAtUtc).TotalMinutes >= 5.0)
+            {
+                _lastBalloonAtUtc = DateTimeOffset.UtcNow;
+                var tipIcon = decision.State == GuardState.Critical ? ToolTipIcon.Error : ToolTipIcon.Warning;
+                _trayIcon.ShowBalloonTip(4000, "VictusHallGuard", decision.StatusMessage, tipIcon);
+            }
             _lastLoggedState = decision.State;
         }
 
@@ -175,7 +186,7 @@ public partial class MainWindow : Window
 
         if (windowVisible)
         {
-            UpdateTopCpuStrip(_topCpu.SampleTop(3));
+            UpdateTopCpuStrip(_topCpu.SampleTopGrouped(3));
         }
 
         if (decision.ShouldShowEmergencyCountdown && !_countdownOpen)
@@ -267,7 +278,9 @@ public partial class MainWindow : Window
 
         PowerModeText.Text = s.IsOnAcPower
             ? $"PRİZDE  {s.BatteryPercent?.ToString() ?? "--"}%"
-            : $"PİLDE  {s.BatteryPercent?.ToString() ?? "--"}%";
+            : s.BatteryDischargeW.HasValue
+                ? $"PİLDE  {s.BatteryPercent?.ToString() ?? "--"}%  •  {s.BatteryDischargeW.Value:F0}W"
+                : $"PİLDE  {s.BatteryPercent?.ToString() ?? "--"}%";
 
         var idleTs = TimeSpan.FromSeconds(s.IdleSeconds);
         int idleLimitMin = s.IsOnAcPower ? _config.IdleHibernateAcMinutes : _config.IdleHibernateBatteryMinutes;
@@ -288,14 +301,23 @@ public partial class MainWindow : Window
             : "BIOS Otomatik";
 
         MitigationText.Text = _power.IsBoostCapped
-            ? $"AKTİF (Max {_config.CriticalMaxProcessorStatePercent}%)"
+            ? (_config.UsePerfBoostModeDisable
+                ? $"AKTİF (Max {_config.CriticalMaxProcessorStatePercent}% + Boost kapalı)"
+                : $"AKTİF (Max {_config.CriticalMaxProcessorStatePercent}%)")
             : "Pasif (Normal)";
         MitigationText.Foreground = _power.IsBoostCapped ? BrushFromHex("#FBBF24") : BrushFromHex("#34D399");
 
-        bool showDiagnostic = !string.IsNullOrWhiteSpace(s.DiagnosticNote) && s.SensorHealth != SensorHealth.Healthy;
-        if (showDiagnostic)
+        var holders = s.GpuState == GpuState.Active
+            ? _gpuWakeAudit.GetSuspectHoldersThrottled(s.Timestamp, allowQuery: IsVisible && WindowState != WindowState.Minimized)
+            : [];
+        string? extraHolderNote = holders.Count > 0 ? $"dGPU handle: {string.Join(", ", holders)}" : null;
+        string? combinedNote = !string.IsNullOrWhiteSpace(s.DiagnosticNote) && extraHolderNote is not null
+            ? $"{s.DiagnosticNote} • {extraHolderNote}"
+            : s.DiagnosticNote ?? extraHolderNote;
+
+        if (!string.IsNullOrWhiteSpace(combinedNote))
         {
-            DiagnosticText.Text = s.DiagnosticNote;
+            DiagnosticText.Text = combinedNote;
             DiagnosticText.Visibility = Visibility.Visible;
         }
         else
@@ -321,13 +343,19 @@ public partial class MainWindow : Window
         int? roundedTemp = s.CpuTempC.HasValue ? (int)Math.Round(s.CpuTempC.Value) : null;
         UpdateTrayIcon(roundedTemp, trayColor);
 
+        string maxBattPart = _sessionStats.MaxBatteryDischargeW.HasValue
+            ? $"  •  Max Pil {_sessionStats.MaxBatteryDischargeW.Value:F0}W"
+            : "";
         PeakSummaryText.Text =
             $"ZİRVE  Max CPU {(_sessionStats.MaxCpuTempC.HasValue ? $"{_sessionStats.MaxCpuTempC.Value:F1}°C" : "--°C")}" +
             $"  •  Max {(_sessionStats.MaxCpuPowerW.HasValue ? $"{_sessionStats.MaxCpuPowerW.Value:F1} W" : "-- W")}" +
             $"  •  Max GPU {(_sessionStats.MaxGpuTempC.HasValue ? $"{_sessionStats.MaxGpuTempC.Value:F0}°C" : "--°C")}" +
+            maxBattPart +
             $"  •  Kritik: {_sessionStats.CriticalHitCount}";
 
-        string trayTip = $"VictusHallGuard [{label}] CPU: {(s.CpuTempC.HasValue ? $"{s.CpuTempC.Value:F0}°C" : "--")}";
+        string gpuTip = s.GpuTempC.HasValue ? $" GPU:{s.GpuTempC.Value:F0}°C" : s.GpuState == GpuState.D3ColdOrSleeping ? " GPU:D3" : "";
+        string pwrTip = !s.IsOnAcPower && s.BatteryDischargeW.HasValue ? $" {s.BatteryDischargeW.Value:F0}W" : "";
+        string trayTip = $"VictusHallGuard [{label}] CPU:{(s.CpuTempC.HasValue ? $"{s.CpuTempC.Value:F0}°C" : "--")}{gpuTip}{pwrTip}";
         _trayIcon.Text = trayTip.Length > 63 ? trayTip[..63] : trayTip;
 
         DrawArcGauge(s.CpuTempC);
@@ -338,7 +366,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void UpdateTopCpuStrip(IReadOnlyList<TopCpuProcessInfo> items)
+    private void UpdateTopCpuStrip(IReadOnlyList<GroupedCpuProcessInfo> items)
     {
         TopCpuPanel.Children.Clear();
         if (items.Count == 0)
@@ -362,45 +390,52 @@ public partial class MainWindow : Window
                 BorderBrush = BrushFromHex("#2A303B"),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(3),
-                Padding = new Thickness(8, 2, 4, 2),
+                Padding = new Thickness(8, 2, item.SinglePid.HasValue ? 4 : 8, 2),
                 Margin = new Thickness(0, 0, 8, 0)
             };
+
+            string label = item.Count > 1
+                ? $"{item.Name} ×{item.Count}  {item.TotalCpuPercent:F0}%"
+                : $"{item.Name}  {item.TotalCpuPercent:F0}%";
 
             var row = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             row.Children.Add(new TextBlock
             {
-                Text = $"{item.Name}  {item.CpuPercent:F0}%",
+                Text = label,
                 FontFamily = (System.Windows.Media.FontFamily)FindResource("FontMono"),
                 FontSize = 11,
-                Foreground = item.CpuPercent >= 25 ? BrushFromHex("#FDE68A") : BrushFromHex("#C0C7D2"),
+                Foreground = item.TotalCpuPercent >= 25 ? BrushFromHex("#FDE68A") : BrushFromHex("#C0C7D2"),
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 6, 0)
+                Margin = new Thickness(0, 0, item.SinglePid.HasValue ? 6 : 0, 0)
             });
 
-            var killBtn = new System.Windows.Controls.Button
+            if (item.SinglePid is int pid)
             {
-                Content = "✕",
-                ToolTip = $"{item.Name} (PID {item.Pid}) uygulamasını kapat",
-                FontSize = 10,
-                Width = 18,
-                Height = 18,
-                Padding = new Thickness(0),
-                Background = System.Windows.Media.Brushes.Transparent,
-                Foreground = BrushFromHex("#9CA3AF"),
-                BorderThickness = new Thickness(0),
-                Cursor = System.Windows.Input.Cursors.Hand
-            };
+                var killBtn = new System.Windows.Controls.Button
+                {
+                    Content = "✕",
+                    ToolTip = $"{item.Name} (PID {pid}) uygulamasını kapat",
+                    FontSize = 10,
+                    Width = 18,
+                    Height = 18,
+                    Padding = new Thickness(0),
+                    Background = System.Windows.Media.Brushes.Transparent,
+                    Foreground = BrushFromHex("#9CA3AF"),
+                    BorderThickness = new Thickness(0),
+                    Cursor = System.Windows.Input.Cursors.Hand
+                };
 
-            int pid = item.Pid;
-            string procName = item.Name;
-            killBtn.Click += (_, _) =>
-            {
-                bool ok = _topCpu.TryTerminateProcess(pid, procName, out string msg);
-                AppendEvent(ok ? "WARN" : "INFO", "Process", msg, _lastCpuTemp, null, null, _engine.CurrentState);
-                UpdateTopCpuStrip(_topCpu.SampleTop(3));
-            };
+                string procName = item.Name;
+                killBtn.Click += (_, _) =>
+                {
+                    bool ok = _topCpu.TryTerminateProcess(pid, procName, out string msg);
+                    AppendEvent(ok ? "WARN" : "INFO", "Process", msg, _lastCpuTemp, null, null, _engine.CurrentState);
+                    UpdateTopCpuStrip(_topCpu.SampleTopGrouped(3));
+                };
 
-            row.Children.Add(killBtn);
+                row.Children.Add(killBtn);
+            }
+
             pill.Child = row;
             TopCpuPanel.Children.Add(pill);
         }
@@ -689,6 +724,7 @@ public partial class MainWindow : Window
         LowBattBox.Text = _config.LowBatteryHibernatePercent.ToString(CultureInfo.InvariantCulture);
         BoostCapCheck.IsChecked = _config.EnableBoostCapOnCritical;
         BatteryCoolCheck.IsChecked = _config.CapBoostOnBattery;
+        PerfBoostDisableCheck.IsChecked = _config.UsePerfBoostModeDisable;
         AutoHibernateCheck.IsChecked = _config.AutoHibernateOnEmergency;
         IdleGuardCheck.IsChecked = _config.EnableIdleLidGuard;
         AudioAlertCheck.IsChecked = _config.EnableCriticalAudioAlert;
@@ -862,6 +898,7 @@ public partial class MainWindow : Window
 
         _config.EnableBoostCapOnCritical = BoostCapCheck.IsChecked == true;
         _config.CapBoostOnBattery = BatteryCoolCheck.IsChecked == true;
+        _config.UsePerfBoostModeDisable = PerfBoostDisableCheck.IsChecked == true;
         _config.AutoHibernateOnEmergency = AutoHibernateCheck.IsChecked == true;
         _config.EnableIdleLidGuard = IdleGuardCheck.IsChecked == true;
         _config.EnableCriticalAudioAlert = AudioAlertCheck.IsChecked == true;

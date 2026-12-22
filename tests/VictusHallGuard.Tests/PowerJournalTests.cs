@@ -55,4 +55,27 @@ public sealed class PowerJournalTests
             if (File.Exists(tempJournal)) File.Delete(tempJournal);
         }
     }
+
+    [Fact]
+    public void ApplyBoostCap_With_DisablePerfBoost_Journals_And_Restores_Both_Settings()
+    {
+        string tempJournal = Path.Combine(Path.GetTempPath(), $"vhg_journal_boost_{Guid.NewGuid():N}.json");
+        try
+        {
+            var runner1 = new FakePowerRunner();
+            var service1 = new PowerMitigationService(runner1, tempJournal);
+
+            Assert.True(service1.ApplyBoostCap(99, disablePerfBoost: true));
+            Assert.Contains(runner1.Commands, c => c.Contains("be337238-0d82-4146-a960-4f3749d470c7 0"));
+
+            var runner2 = new FakePowerRunner();
+            using var service2 = new PowerMitigationService(runner2, tempJournal);
+            Assert.True(service2.RecoverUnfinishedJournalIfPresent());
+            Assert.Contains(runner2.Commands, c => c.Contains("be337238-0d82-4146-a960-4f3749d470c7 2"));
+        }
+        finally
+        {
+            if (File.Exists(tempJournal)) File.Delete(tempJournal);
+        }
+    }
 }

@@ -18,6 +18,8 @@ public sealed class SensorSanityFilter
     public const double MaxValidGpuTempC = 110.0;
     public const double MinValidGpuPowerW = 0.0;
     public const double MaxValidGpuPowerW = 175.0; // RTX 4060 Laptop max TGP is <=140W
+    public const double MinValidBatteryDischargeW = 0.0;
+    public const double MaxValidBatteryDischargeW = 150.0;
 
     private DateTimeOffset? _lastValidCpuTempAt;
     private int _consecutive45WCapSamples;
@@ -32,19 +34,20 @@ public sealed class SensorSanityFilter
         var gpuTemp = ValidateRange(raw.GpuTempC, MinValidGpuTempC, MaxValidGpuTempC);
         var gpuPower = ValidateRange(raw.GpuPowerW, MinValidGpuPowerW, MaxValidGpuPowerW);
         var gpuLoad = ValidateRange(raw.GpuLoadPercent, 0.0, 100.0);
+        var batteryDischargeW = ValidateRange(raw.BatteryDischargeW, MinValidBatteryDischargeW, MaxValidBatteryDischargeW);
 
         string? note = null;
         GpuState gpuState;
 
         if (raw.GpuPowerW.HasValue && gpuPower is null)
         {
-            // Observed live on HP Victus 16 (8BD4): D3Cold sleep returns ~588W glitch.
-            gpuState = GpuState.D3ColdOrSleeping;
-            note = $"RTX 4060 D3Cold anomali filtrelendi ({raw.GpuPowerW.Value:F1} W yoksayıldı).";
-            gpuTemp = null;
-            gpuLoad = null;
+            // Observed live on HP Victus 16 (8BD4): NVML can report ~588W glitches
+            // both during D3Cold transitions and while stuck awake in D0 (75-83°C).
+            // Discard only the impossible power sample; preserve valid temp/load.
+            note = $"RTX 4060 güç anomalisi filtrelendi ({raw.GpuPowerW.Value:F1} W yoksayıldı).";
         }
-        else if (gpuTemp is null && gpuPower is null)
+
+        if (gpuTemp is null && gpuPower is null)
         {
             gpuState = raw.GpuTempC is null ? GpuState.D3ColdOrSleeping : GpuState.Unavailable;
         }
@@ -106,7 +109,8 @@ public sealed class SensorSanityFilter
             IsInResumeGracePeriod: raw.IsInResumeGracePeriod,
             DiagnosticNote: note,
             CpuFanRpm: raw.CpuFanRpm is >= 0 and <= 8000 ? raw.CpuFanRpm : null,
-            GpuFanRpm: raw.GpuFanRpm is >= 0 and <= 8000 ? raw.GpuFanRpm : null
+            GpuFanRpm: raw.GpuFanRpm is >= 0 and <= 8000 ? raw.GpuFanRpm : null,
+            BatteryDischargeW: batteryDischargeW
         );
     }
 

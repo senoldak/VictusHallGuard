@@ -174,8 +174,14 @@ public sealed class NvmlGpuProvider : IDisposable
     public NvmlGpuReading Read()
     {
         // Never wake a sleeping Optimus dGPU (D3Cold) just to poll its temperature.
+        // Release any open NVML session so we never keep a handle alive while asleep.
         if (!IsNvidiaGpuAwakeInD0())
         {
+            if (_initialized)
+            {
+                ShutdownNvml();
+            }
+
             return new NvmlGpuReading(null, null, null);
         }
 
@@ -217,20 +223,30 @@ public sealed class NvmlGpuProvider : IDisposable
         return new NvmlGpuReading(tempC, powerW, loadPct);
     }
 
-    public void Dispose()
+    private void ShutdownNvml()
     {
-        if (_initialized)
+        if (!_initialized)
         {
-            try
-            {
-                nvmlShutdown();
-            }
-            catch
-            {
-                // Ignore shutdown errors.
-            }
+            return;
+        }
 
+        try
+        {
+            nvmlShutdown();
+        }
+        catch
+        {
+            // Ignore shutdown errors.
+        }
+        finally
+        {
+            _deviceHandle = nint.Zero;
             _initialized = false;
         }
+    }
+
+    public void Dispose()
+    {
+        ShutdownNvml();
     }
 }
