@@ -27,9 +27,10 @@ On the HP Victus 16 series, the Hall (lid) sensor and the chassis/heatpipe IR se
 - **Optimus `D3Cold`-Safe `NVML`:** Reads NVIDIA RTX 4060 metrics without waking a sleeping dGPU (`0 W` idle preserved, no phantom fan spin), shuts down the NVML handle whenever the GPU enters `D3Cold`, and filters out spurious `588 W` power glitches without hiding real elevated GPU temperatures.
 - **Zero-Wake Battery & dGPU Diagnostics:** Tracks live battery discharge rate (`W`) via Windows WMI (`BatteryStatus.DischargeRate`) and flags background processes holding VRAM handles on the dGPU without calling `nvml.dll` or `nvidia-smi`.
 
-### Zero-EC-Write Safety
-- Never writes to Embedded Controller (EC) or fan control registers—zero conflict with `HPOmenCap` or BIOS fan curves.
-- Fan speeds are monitored strictly read-only (`0x2D`).
+### Zero-EC-Write by Default
+- With default settings, the app never writes to the Embedded Controller (EC) or sends fan commands; fan speeds are only read (`0x2D`).
+- **Automatic Max Fan (Opt-In, Off by Default):** When enabled in Settings, runs both fans at full speed through the HP BIOS WMI interface once the CPU reaches 80°C or the GPU reaches 70°C for 6 seconds. Control returns to BIOS Auto after 20 seconds at or below 68°C (CPU) and 58°C (GPU), and also on hibernate, sleep, exit, or the next launch after a crash.
+- Max Fan is reported as active only after both fans are measured at speed. Tested only on motherboard `8BD4`; other tools that control the fans may conflict with it.
 
 ### Hysteresis-Based Thermal Guard
 - **82°C — Warning:** Visual alert in tray and dashboard.

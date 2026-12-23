@@ -83,7 +83,7 @@ public partial class MainWindow : Window
         _pollTimer.Tick += PollTimer_Tick;
         _pollTimer.Start();
 
-        AppendEvent("INFO", "Startup", "VictusHallGuard başlatıldı (Zero-EC-Write, S4 Hibernate koruması aktif).", null, null, null, GuardState.Normal);
+        AppendEvent("INFO", "Startup", $"VictusHallGuard başlatıldı ({(_config.EnableAutoMaxFan ? "Otomatik Max Fan açık" : "Zero-EC-Write")}, S4 Hibernate koruması aktif).", null, null, null, GuardState.Normal);
 
         DrawArcGauge(null);
         if (_config.ShowFloatingWidget)
@@ -129,7 +129,16 @@ public partial class MainWindow : Window
 
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
     {
-        if (e.Mode == PowerModes.Resume)
+        if (e.Mode == PowerModes.Suspend)
+        {
+            // The BIOS does not reliably release Max Fan by itself, so never sleep with it on.
+            Dispatcher.Invoke(() =>
+            {
+                _engine.ResetAfterHibernateOrResume();
+                _fanController.RestoreAutoFan(TimeSpan.FromSeconds(2));
+            });
+        }
+        else if (e.Mode == PowerModes.Resume)
         {
             _telemetry.NotifySystemResumed(_config.ResumeGracePeriodSeconds);
             _engine.ResetAfterHibernateOrResume();
