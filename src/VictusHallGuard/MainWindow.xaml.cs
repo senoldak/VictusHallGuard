@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     private readonly CompositeTelemetryService _telemetry;
     private readonly ThermalGuardEngine _engine;
     private readonly PowerMitigationService _power;
+    private readonly HpWmiFanController _fanController;
     private readonly JsonlEventLogger _logger;
     private readonly SessionStats _sessionStats = new();
     private readonly TopCpuProcessService _topCpu = new();
@@ -59,6 +60,7 @@ public partial class MainWindow : Window
         _telemetry = new CompositeTelemetryService();
         _engine = new ThermalGuardEngine();
         _power = new PowerMitigationService();
+        _fanController = new HpWmiFanController(restoreFirst: _config.EnableAutoMaxFan);
         _logger = new JsonlEventLogger();
 
         if (_power.RecoverUnfinishedJournalIfPresent())
@@ -158,6 +160,23 @@ public partial class MainWindow : Window
             AppendEvent("INFO", "Mitigation", "CPU Boost ayarları orijinal değerine geri yüklendi.", snapshot.CpuTempC, snapshot.CpuPackagePowerW, snapshot.GpuTempC, decision.State);
         }
 
+        // Like the fan reader, stay off the HP BIOS interface while ACPI settles after resume.
+        var fanTransition = snapshot.IsInResumeGracePeriod
+            ? FanTransition.None
+            : _fanController.Sync(decision.ShouldEnableMaxFan, DateTimeOffset.UtcNow);
+        switch (fanTransition)
+        {
+            case FanTransition.Engaged:
+                AppendEvent("WARN", "Fan", $"Otomatik Max Fan açıldı (CPU {snapshot.CpuTempC?.ToString("F0") ?? "--"}°C, GPU {snapshot.GpuTempC?.ToString("F0") ?? "--"}°C).", snapshot.CpuTempC, snapshot.CpuPackagePowerW, snapshot.GpuTempC, decision.State);
+                break;
+            case FanTransition.Restored:
+                AppendEvent("INFO", "Fan", "Fanlar BIOS Otomatik moduna geri bırakıldı.", snapshot.CpuTempC, snapshot.CpuPackagePowerW, snapshot.GpuTempC, decision.State);
+                break;
+            case FanTransition.Faulted:
+                AppendEvent("WARN", "Fan", "HP BIOS fan komutuna yanıt vermiyor; daha sonra yeniden denenecek.", snapshot.CpuTempC, snapshot.CpuPackagePowerW, snapshot.GpuTempC, decision.State);
+                break;
+        }
+
         if (decision.State != _lastLoggedState)
         {
             if (decision.State == GuardState.Critical && _config.EnableCriticalAudioAlert)
@@ -246,6 +265,7 @@ public partial class MainWindow : Window
     private void TriggerSafeHibernate()
     {
         AppendEvent("CRIT", "Hibernate", "Güvenli Hibernate (S4) tetikleniyor (0W / 0°C).", null, null, null, GuardState.EmergencyTriggered);
+        _fanController.RestoreAutoFan(TimeSpan.FromSeconds(2));
         _engine.ResetAfterHibernateOrResume();
         _power.TriggerHibernateS4();
     }
@@ -296,9 +316,20 @@ public partial class MainWindow : Window
         }
 
         SourceText.Text = s.ActiveSource;
-        FanRpmText.Text = s.CpuFanRpm.HasValue || s.GpuFanRpm.HasValue
-            ? $"{(s.CpuFanRpm.HasValue ? $"{s.CpuFanRpm}" : "--")} / {(s.GpuFanRpm.HasValue ? $"{s.GpuFanRpm}" : "--")} RPM"
-            : "BIOS Otomatik";
+        if (_fanController.IsMaxFanActive)
+        {
+            FanRpmText.Text = s.CpuFanRpm.HasValue || s.GpuFanRpm.HasValue
+                ? $"MAX FAN (Oto) • {(s.CpuFanRpm.HasValue ? $"{s.CpuFanRpm}" : "--")} / {(s.GpuFanRpm.HasValue ? $"{s.GpuFanRpm}" : "--")} RPM"
+                : "MAX FAN (Oto)";
+            FanRpmText.Foreground = BrushFromHex("#D97706");
+        }
+        else
+        {
+            FanRpmText.Text = s.CpuFanRpm.HasValue || s.GpuFanRpm.HasValue
+                ? $"{(s.CpuFanRpm.HasValue ? $"{s.CpuFanRpm}" : "--")} / {(s.GpuFanRpm.HasValue ? $"{s.GpuFanRpm}" : "--")} RPM"
+                : "BIOS Otomatik";
+            FanRpmText.Foreground = BrushFromHex("#3F424A");
+        }
 
         MitigationText.Text = _power.IsBoostCapped
             ? (_config.UsePerfBoostModeDisable
@@ -725,6 +756,7 @@ public partial class MainWindow : Window
         BoostCapCheck.IsChecked = _config.EnableBoostCapOnCritical;
         BatteryCoolCheck.IsChecked = _config.CapBoostOnBattery;
         PerfBoostDisableCheck.IsChecked = _config.UsePerfBoostModeDisable;
+        AutoMaxFanCheck.IsChecked = _config.EnableAutoMaxFan;
         AutoHibernateCheck.IsChecked = _config.AutoHibernateOnEmergency;
         IdleGuardCheck.IsChecked = _config.EnableIdleLidGuard;
         AudioAlertCheck.IsChecked = _config.EnableCriticalAudioAlert;
@@ -899,6 +931,7 @@ public partial class MainWindow : Window
         _config.EnableBoostCapOnCritical = BoostCapCheck.IsChecked == true;
         _config.CapBoostOnBattery = BatteryCoolCheck.IsChecked == true;
         _config.UsePerfBoostModeDisable = PerfBoostDisableCheck.IsChecked == true;
+        _config.EnableAutoMaxFan = AutoMaxFanCheck.IsChecked == true;
         _config.AutoHibernateOnEmergency = AutoHibernateCheck.IsChecked == true;
         _config.EnableIdleLidGuard = IdleGuardCheck.IsChecked == true;
         _config.EnableCriticalAudioAlert = AudioAlertCheck.IsChecked == true;
@@ -953,6 +986,7 @@ public partial class MainWindow : Window
         _floatingWidget = null;
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         _hotkeys.Dispose();
+        _fanController.Dispose();
         _power.Dispose();
         _telemetry.Dispose();
         _trayIcon.Visible = false;
