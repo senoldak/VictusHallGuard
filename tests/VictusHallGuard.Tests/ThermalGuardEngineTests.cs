@@ -153,8 +153,8 @@ public sealed class ThermalGuardEngineTests
     {
         var stats = new SessionStats();
         var t = DateTimeOffset.UtcNow;
-        var normalDec = new GuardDecision(GuardState.Normal, EmergencyReason.None, false, false, false, "Normal");
-        var critDec = new GuardDecision(GuardState.Critical, EmergencyReason.None, true, false, false, "Critical");
+        var normalDec = new GuardDecision(GuardState.Normal, EmergencyReason.None, false, false, false, "Normal", false);
+        var critDec = new GuardDecision(GuardState.Critical, EmergencyReason.None, true, false, false, "Critical", false);
 
         stats.Record(MakeSnap(t, 52.0) with { CpuPackagePowerW = 20.0, GpuTempC = 45.0, BatteryDischargeW = 15.0 }, normalDec, 2);
         stats.Record(MakeSnap(t.AddSeconds(2), 91.5) with { CpuPackagePowerW = 44.9, GpuTempC = 71.0, BatteryDischargeW = 36.2 }, critDec, 2);
@@ -224,5 +224,104 @@ public sealed class ThermalGuardEngineTests
         // Plugged into AC -> clears immediately
         var onAc = leak with { Timestamp = t.AddSeconds(25), IsOnAcPower = true };
         Assert.Equal(GuardState.Normal, engine.Evaluate(onAc, cfg).State);
+    }
+
+    [Fact]
+    public void AutoMaxFan_Is_Disabled_By_Default()
+    {
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig();
+        var t = new DateTimeOffset(2026, 12, 23, 1, 0, 0, TimeSpan.Zero);
+
+        var hot = MakeSnap(t, 85.0) with { GpuTempC = 82.0, GpuState = GpuState.Active };
+        Assert.False(engine.Evaluate(hot, cfg).ShouldEnableMaxFan);
+        Assert.False(engine.Evaluate(hot with { Timestamp = t.AddSeconds(15) }, cfg).ShouldEnableMaxFan);
+    }
+
+    [Fact]
+    public void AutoMaxFan_Triggers_On_Hot_Gpu_And_Recovers_With_Hysteresis()
+    {
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig { EnableAutoMaxFan = true };
+        var t = new DateTimeOffset(2026, 12, 23, 1, 0, 0, TimeSpan.Zero);
+
+        // Cool CPU (55C), hot active GPU (72C >= 70C trigger)
+        var hotGpu = MakeSnap(t, 55.0) with { GpuTempC = 72.0, GpuState = GpuState.Active };
+        Assert.False(engine.Evaluate(hotGpu, cfg).ShouldEnableMaxFan);
+        Assert.True(engine.Evaluate(hotGpu with { Timestamp = t.AddSeconds(6) }, cfg).ShouldEnableMaxFan);
+
+        // Hysteresis band (64C > 58C recovery) -> stays active
+        var midGpu = hotGpu with { Timestamp = t.AddSeconds(40), GpuTempC = 64.0 };
+        Assert.True(engine.Evaluate(midGpu, cfg).ShouldEnableMaxFan);
+
+        // Cooled below 58C -> waits 20s recovery before handing back to BIOS Auto
+        var coolGpu = hotGpu with { Timestamp = t.AddSeconds(50), GpuTempC = 56.0 };
+        Assert.True(engine.Evaluate(coolGpu, cfg).ShouldEnableMaxFan);
+        Assert.False(engine.Evaluate(coolGpu with { Timestamp = t.AddSeconds(70) }, cfg).ShouldEnableMaxFan);
+    }
+
+    [Fact]
+    public void AutoMaxFan_Releases_When_Both_Sensors_Unavailable()
+    {
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig { EnableAutoMaxFan = true };
+        var t = new DateTimeOffset(2026, 12, 23, 1, 0, 0, TimeSpan.Zero);
+
+        var hotCpu = MakeSnap(t, 82.0);
+        engine.Evaluate(hotCpu, cfg);
+        Assert.True(engine.Evaluate(hotCpu with { Timestamp = t.AddSeconds(6) }, cfg).ShouldEnableMaxFan);
+
+        var degraded = hotCpu with
+        {
+            Timestamp = t.AddSeconds(10),
+            CpuTempC = null,
+            GpuTempC = null,
+            GpuState = GpuState.D3ColdOrSleeping,
+            SensorHealth = SensorHealth.Unavailable
+        };
+        Assert.False(engine.Evaluate(degraded, cfg).ShouldEnableMaxFan);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AutoMaxFan_Stays_On_Through_Whole_Hibernate_Countdown(bool lowBattery)
+    {
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig { EnableAutoMaxFan = true };
+        var t = new DateTimeOffset(2026, 12, 23, 1, 0, 0, TimeSpan.Zero);
+
+        var hot = MakeSnap(t, 85.0);
+        engine.Evaluate(hot, cfg);
+        Assert.True(engine.Evaluate(hot with { Timestamp = t.AddSeconds(6) }, cfg).ShouldEnableMaxFan);
+
+        var trigger = lowBattery
+            ? hot with { IsOnAcPower = false, BatteryPercent = 5 }
+            : hot with { IdleSeconds = 100_000 };
+        for (int s = 8; s <= 8 + cfg.EmergencyCountdownSeconds; s += 2)
+        {
+            var decision = engine.Evaluate(trigger with { Timestamp = t.AddSeconds(s) }, cfg);
+            Assert.True(decision.ShouldShowEmergencyCountdown || decision.ShouldHibernateNow);
+            Assert.True(decision.ShouldEnableMaxFan);
+        }
+    }
+
+    [Theory]
+    [InlineData(GpuState.D3ColdOrSleeping)]
+    [InlineData(GpuState.Active)]
+    public void AutoMaxFan_Holds_Through_Brief_Cpu_Dropout(GpuState gpuState)
+    {
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig { EnableAutoMaxFan = true };
+        var t = new DateTimeOffset(2026, 12, 23, 1, 0, 0, TimeSpan.Zero);
+
+        double? gpuTemp = gpuState == GpuState.Active ? 45.0 : null;
+        var hot = MakeSnap(t, 88.0) with { GpuState = gpuState, GpuTempC = gpuTemp };
+        engine.Evaluate(hot, cfg);
+        engine.Evaluate(hot with { Timestamp = t.AddSeconds(6) }, cfg);
+
+        var dropout = hot with { CpuTempC = null, SensorHealth = SensorHealth.Degraded };
+        Assert.True(engine.Evaluate(dropout with { Timestamp = t.AddSeconds(8) }, cfg).ShouldEnableMaxFan);
+        Assert.True(engine.Evaluate(dropout with { Timestamp = t.AddSeconds(30) }, cfg).ShouldEnableMaxFan);
     }
 }

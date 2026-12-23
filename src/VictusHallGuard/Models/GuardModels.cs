@@ -71,6 +71,15 @@ public sealed class AppConfig
     public bool EnableCriticalAudioAlert { get; set; } = true;
     public bool EnableGlobalHotkeys { get; set; } = true;
 
+    // Opt-in automatic HP WMI Max Fan cooling (default off to preserve Zero-EC-Write baseline)
+    public bool EnableAutoMaxFan { get; set; } = false;
+    public double AutoMaxFanCpuTriggerTempC { get; set; } = 80.0;
+    public double AutoMaxFanCpuRecoveryTempC { get; set; } = 68.0;
+    public double AutoMaxFanGpuTriggerTempC { get; set; } = 70.0;
+    public double AutoMaxFanGpuRecoveryTempC { get; set; } = 58.0;
+    public int AutoMaxFanTriggerSeconds { get; set; } = 6;
+    public int AutoMaxFanRecoverySeconds { get; set; } = 20;
+
     // Floating HUD widget
     public bool ShowFloatingWidget { get; set; } = false;
     public bool WidgetTopmost { get; set; } = true;
@@ -135,6 +144,13 @@ public sealed class AppConfig
         PollIntervalMs = Math.Clamp(PollIntervalMs, 1000, 5000);
         CriticalMaxProcessorStatePercent = Math.Clamp(CriticalMaxProcessorStatePercent, 70, 99);
         LowBatteryHibernatePercent = Math.Clamp(LowBatteryHibernatePercent, 5, 25);
+
+        AutoMaxFanCpuTriggerTempC = Math.Clamp(AutoMaxFanCpuTriggerTempC, 65, 92);
+        AutoMaxFanCpuRecoveryTempC = Math.Clamp(AutoMaxFanCpuRecoveryTempC, 50, AutoMaxFanCpuTriggerTempC - 4);
+        AutoMaxFanGpuTriggerTempC = Math.Clamp(AutoMaxFanGpuTriggerTempC, 65, 88);
+        AutoMaxFanGpuRecoveryTempC = Math.Clamp(AutoMaxFanGpuRecoveryTempC, 50, AutoMaxFanGpuTriggerTempC - 4);
+        AutoMaxFanTriggerSeconds = Math.Clamp(AutoMaxFanTriggerSeconds, 2, 60);
+        AutoMaxFanRecoverySeconds = Math.Clamp(AutoMaxFanRecoverySeconds, 5, 120);
     }
 }
 
@@ -190,7 +206,8 @@ public sealed record GuardDecision(
     bool ShouldCapCpuBoost,
     bool ShouldShowEmergencyCountdown,
     bool ShouldHibernateNow,
-    string StatusMessage
+    string StatusMessage,
+    bool ShouldEnableMaxFan
 );
 
 public sealed record GuardEventRecord(
