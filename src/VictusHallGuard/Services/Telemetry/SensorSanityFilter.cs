@@ -21,6 +21,15 @@ public sealed class SensorSanityFilter
     public const double MinValidBatteryDischargeW = 0.0;
     public const double MaxValidBatteryDischargeW = 150.0;
 
+    // Measured on 8BD4: while an idle dGPU cycles between D0 and D3, NVML keeps returning an old
+    // temperature (59°C at a real 34°C), with an occasional real sample in between.
+    public const double FrozenGpuTempSeconds = 60.0;
+    public const double FrozenGpuGapSeconds = 10.0;
+    public const double FrozenGpuMaxLoadPercent = 5.0;
+
+    private double? _repeatedGpuTemp;
+    private DateTimeOffset _repeatedGpuTempSince;
+    private DateTimeOffset _repeatedGpuTempLastSeen;
     private DateTimeOffset? _lastValidCpuTempAt;
     private int _consecutive45WCapSamples;
 
@@ -45,6 +54,12 @@ public sealed class SensorSanityFilter
             // both during D3Cold transitions and while stuck awake in D0 (75-83°C).
             // Discard only the impossible power sample; preserve valid temp/load.
             note = $"RTX 4060 güç anomalisi filtrelendi ({raw.GpuPowerW.Value:F1} W yoksayıldı).";
+        }
+
+        if (IsGpuTempFrozen(gpuTemp, gpuLoad, raw.Timestamp))
+        {
+            note ??= $"GPU sıcaklığı güncellenmiyor ({gpuTemp:F0}°C yoksayıldı).";
+            gpuTemp = null;
         }
 
         if (gpuTemp is null && gpuPower is null)
@@ -112,6 +127,36 @@ public sealed class SensorSanityFilter
             GpuFanRpm: raw.GpuFanRpm is >= 0 and <= 8000 ? raw.GpuFanRpm : null,
             BatteryDischargeW: batteryDischargeW
         );
+    }
+
+    /// <summary>
+    /// True when an idle GPU keeps repeating one temperature for too long to be a live reading.
+    /// Brief different samples do not restart the clock; a GPU under load is always trusted.
+    /// </summary>
+    private bool IsGpuTempFrozen(double? temp, double? load, DateTimeOffset now)
+    {
+        if (temp is null)
+        {
+            return false;
+        }
+
+        bool underLoad = load > FrozenGpuMaxLoadPercent;
+        bool repeated = temp == _repeatedGpuTemp;
+        if (underLoad || (!repeated && (now - _repeatedGpuTempLastSeen).TotalSeconds > FrozenGpuGapSeconds))
+        {
+            _repeatedGpuTemp = temp;
+            _repeatedGpuTempSince = now;
+            _repeatedGpuTempLastSeen = now;
+            return false;
+        }
+
+        if (!repeated)
+        {
+            return false;
+        }
+
+        _repeatedGpuTempLastSeen = now;
+        return (now - _repeatedGpuTempSince).TotalSeconds >= FrozenGpuTempSeconds;
     }
 
     private static double? ValidateRange(double? value, double min, double max)

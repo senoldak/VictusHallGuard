@@ -24,7 +24,7 @@ On the HP Victus 16 series, the Hall (lid) sensor and the chassis/heatpipe IR se
 ### Zero-`WinRing0` Multi-Layer Telemetry
 - **HWiNFO64 Shared Memory:** Driverless primary source when HWiNFO64 is running.
 - **Signed `PawnIO` Driver:** Native `LibreHardwareMonitorLib` integration for AMD `Ryzen 7 7840HS` `Tctl/Tdie` and Package Power without `WinRing0`.
-- **Optimus `D3Cold`-Safe `NVML`:** Reads NVIDIA RTX 4060 metrics without waking a sleeping dGPU (`0 W` idle preserved, no phantom fan spin), shuts down the NVML handle whenever the GPU enters `D3Cold`, and filters out spurious `588 W` power glitches without hiding real elevated GPU temperatures.
+- **Optimus `D3Cold`-Safe `NVML`:** Reads NVIDIA RTX 4060 metrics without waking a sleeping dGPU (`0 W` idle preserved, no phantom fan spin), shuts down the NVML handle whenever the GPU enters `D3Cold`, and filters out spurious `588 W` power glitches without hiding real elevated GPU temperatures. An idle GPU that repeats the same temperature for 60 seconds is treated as a frozen `NVML` reading and ignored until it changes or the GPU is under load.
 - **Zero-Wake Battery & dGPU Diagnostics:** Tracks live battery discharge rate (`W`) via Windows WMI (`BatteryStatus.DischargeRate`) and flags background processes holding VRAM handles on the dGPU without calling `nvml.dll` or `nvidia-smi`.
 
 ### Zero-EC-Write by Default

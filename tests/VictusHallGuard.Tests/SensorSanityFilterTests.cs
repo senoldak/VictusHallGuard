@@ -1,4 +1,5 @@
 using VictusHallGuard.Models;
+using VictusHallGuard.Services.Guard;
 using VictusHallGuard.Services.Telemetry;
 
 namespace VictusHallGuard.Tests;
@@ -130,5 +131,69 @@ public sealed class SensorSanityFilterTests
             null, null, null, false, 70, 0,
             "Test", true, false, false, BatteryDischargeW: 500.0), 10);
         Assert.Null(invalid.BatteryDischargeW);
+    }
+
+    private static readonly DateTimeOffset T = new(2026, 12, 24, 0, 1, 0, TimeSpan.Zero);
+
+    private static RawTelemetryReading GpuSample(double seconds, double? gpuTemp, double? gpuLoad, double cpuTemp = 40) => new(
+        Timestamp: T.AddSeconds(seconds),
+        CpuTempC: cpuTemp,
+        CpuPackagePowerW: 9,
+        CpuClockMhz: 3800,
+        CpuLoadPercent: 5,
+        GpuTempC: gpuTemp,
+        GpuPowerW: 18,
+        GpuLoadPercent: gpuLoad,
+        IsOnAcPower: true,
+        BatteryPercent: 90,
+        IdleSeconds: 0,
+        SourceName: "PawnIO + NVML",
+        IsPawnIoInstalled: true,
+        IsHwInfoActive: false,
+        IsInResumeGracePeriod: false);
+
+    [Fact]
+    public void Max_Fan_Is_Released_When_Idle_Gpu_Temperature_Is_Frozen_Above_Recovery()
+    {
+        // Seen live: CPU spike engaged Max Fan, then NVML stayed at 59°C (> 58°C) for half an hour.
+        var filter = new SensorSanityFilter();
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig { EnableAutoMaxFan = true };
+        bool Step(double s, double gpu, double cpu) =>
+            engine.Evaluate(filter.Process(GpuSample(s, gpu, 0, cpu), 10), cfg).ShouldEnableMaxFan;
+
+        for (int s = 0; s < 8; s += 2) Step(s, 59, 82);
+        Assert.True(Step(8, 59, 82));
+
+        bool on = true;
+        for (int s = 10; s <= 100; s += 2) on = Step(s, s % 22 == 0 ? 34 : 59, 40);
+        Assert.False(on);
+        for (int s = 102; s <= 600; s += 2) Assert.False(Step(s, 59, 40));
+    }
+
+    [Fact]
+    public void Steady_Hot_Gpu_Under_Load_Is_Never_Treated_As_Frozen()
+    {
+        var filter = new SensorSanityFilter();
+        for (int s = 0; s <= 600; s += 2)
+        {
+            Assert.Equal(83.0, filter.Process(GpuSample(s, 83, 98), 10).GpuTempC);
+        }
+    }
+
+    [Fact]
+    public void Frozen_Gpu_Temperature_Is_Trusted_Again_On_Load_Or_Change()
+    {
+        var filter = new SensorSanityFilter();
+        for (int s = 0; s < 60; s += 2) Assert.Equal(72.0, filter.Process(GpuSample(s, 72, 0), 10).GpuTempC);
+
+        var frozen = filter.Process(GpuSample(60, 72, 0), 10);
+        Assert.Null(frozen.GpuTempC);
+        Assert.Contains("72", frozen.DiagnosticNote);
+
+        Assert.Equal(75.0, filter.Process(GpuSample(62, 75, 0), 10).GpuTempC);
+        Assert.Null(filter.Process(GpuSample(64, 72, 0), 10).GpuTempC);
+        Assert.Equal(72.0, filter.Process(GpuSample(66, 72, 60), 10).GpuTempC);
+        Assert.Equal(72.0, filter.Process(GpuSample(68, 72, 0), 10).GpuTempC);
     }
 }

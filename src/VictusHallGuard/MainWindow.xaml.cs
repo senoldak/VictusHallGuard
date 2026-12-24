@@ -209,12 +209,20 @@ public partial class MainWindow : Window
 
         _sessionStats.Record(snapshot, decision, _config.PollIntervalMs / 1000.0);
         _lastCpuTemp = snapshot.CpuTempC;
-        UpdateHistory(snapshot.CpuTempC, snapshot.GpuTempC);
-        UpdateUi(snapshot, decision);
-
-        if (windowVisible)
+        try
         {
-            UpdateTopCpuStrip(_topCpu.SampleTopGrouped(3));
+            UpdateHistory(snapshot.CpuTempC, snapshot.GpuTempC);
+            UpdateUi(snapshot, decision);
+
+            if (windowVisible)
+            {
+                UpdateTopCpuStrip(_topCpu.SampleTopGrouped(3));
+            }
+        }
+        catch (Exception ex) when (System.Windows.Application.Current is App app)
+        {
+            // A drawing error must not skip the emergency handling below.
+            app.HandleUiError(ex);
         }
 
         if (decision.ShouldShowEmergencyCountdown && !_countdownOpen)
