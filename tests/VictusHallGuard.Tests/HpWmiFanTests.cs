@@ -9,7 +9,7 @@ public sealed class HpWmiFanTests
 {
     private static readonly DateTimeOffset T = new(2026, 12, 23, 1, 0, 0, TimeSpan.Zero);
 
-    private static FanTransition SyncAndSettle(HpWmiFanController fan, bool want, double seconds)
+    private static BiosTransition SyncAndSettle(HpWmiFanController fan, bool want, double seconds)
     {
         var result = fan.Sync(want, T.AddSeconds(seconds));
         Assert.True(SpinWait.SpinUntil(() => !fan.IsBusy, 5000));
@@ -23,7 +23,7 @@ public sealed class HpWmiFanTests
         using var fan = new HpWmiFanController((on, _) => { calls.Enqueue(on); return true; });
 
         SyncAndSettle(fan, true, 0);
-        Assert.Equal(FanTransition.Engaged, SyncAndSettle(fan, true, 2));
+        Assert.Equal(BiosTransition.Engaged, SyncAndSettle(fan, true, 2));
         SyncAndSettle(fan, true, 60);
         Assert.Equal([true], calls);
 
@@ -31,7 +31,7 @@ public sealed class HpWmiFanTests
         Assert.Equal([true, true], calls);
 
         SyncAndSettle(fan, false, 80);
-        Assert.Equal(FanTransition.Restored, SyncAndSettle(fan, false, 82));
+        Assert.Equal(BiosTransition.Restored, SyncAndSettle(fan, false, 82));
         Assert.False(fan.IsMaxFanActive);
         Assert.Equal([true, true, false], calls);
     }
@@ -59,14 +59,14 @@ public sealed class HpWmiFanTests
         Assert.True(fan.IsMaxFanActive);
 
         accept = false;
-        var seen = new List<FanTransition>();
+        var seen = new List<BiosTransition>();
         for (int s = 77; s <= 83; s += 2) seen.Add(SyncAndSettle(fan, true, s));
-        Assert.Single(seen, FanTransition.Faulted);
+        Assert.Single(seen, BiosTransition.Faulted);
         Assert.False(fan.IsMaxFanActive);
 
         accept = true;
         SyncAndSettle(fan, true, 150);
-        Assert.Equal(FanTransition.Engaged, SyncAndSettle(fan, true, 152));
+        Assert.Equal(BiosTransition.Engaged, SyncAndSettle(fan, true, 152));
     }
 
     [Fact]
@@ -78,12 +78,12 @@ public sealed class HpWmiFanTests
         SyncAndSettle(fan, true, 2);
 
         SyncAndSettle(fan, false, 4);
-        Assert.Equal(FanTransition.None, SyncAndSettle(fan, false, 6));
+        Assert.Equal(BiosTransition.None, SyncAndSettle(fan, false, 6));
         Assert.True(fan.IsMaxFanActive);
 
         acceptRestore = true;
         SyncAndSettle(fan, false, 8);
-        Assert.Equal(FanTransition.Restored, SyncAndSettle(fan, false, 10));
+        Assert.Equal(BiosTransition.Restored, SyncAndSettle(fan, false, 10));
     }
 
     [Fact]
@@ -95,8 +95,8 @@ public sealed class HpWmiFanTests
 
         var clock = Stopwatch.StartNew();
         fan.Sync(true, T);
-        Assert.Equal(FanTransition.Faulted, fan.Sync(true, T.AddSeconds(31)));
-        Assert.Equal(FanTransition.None, fan.Sync(true, T.AddSeconds(33)));
+        Assert.Equal(BiosTransition.Faulted, fan.Sync(true, T.AddSeconds(31)));
+        Assert.Equal(BiosTransition.None, fan.Sync(true, T.AddSeconds(33)));
         Assert.False(fan.RestoreAutoFan(TimeSpan.FromMilliseconds(50)));
         Assert.True(clock.ElapsedMilliseconds < 2000);
 

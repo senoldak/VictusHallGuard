@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     private readonly ThermalGuardEngine _engine;
     private readonly PowerMitigationService _power;
     private readonly HpWmiFanController _fanController;
+    private readonly HpChargeLimiter _chargeLimiter;
     private readonly JsonlEventLogger _logger;
     private readonly SessionStats _sessionStats = new();
     private readonly TopCpuProcessService _topCpu = new();
@@ -46,6 +47,7 @@ public partial class MainWindow : Window
     private DateTimeOffset _lastBalloonAtUtc = DateTimeOffset.MinValue;
     private bool _isExiting;
     private bool _countdownOpen;
+    private bool _chargeLimitFaulted;
     private System.Drawing.Color? _lastTrayColor;
     private int? _lastTrayRoundedTemp;
 
@@ -61,6 +63,7 @@ public partial class MainWindow : Window
         _engine = new ThermalGuardEngine();
         _power = new PowerMitigationService();
         _fanController = new HpWmiFanController(restoreFirst: _config.EnableAutoMaxFan);
+        _chargeLimiter = new HpChargeLimiter(restoreFirst: _config.ChargeLimitNeedsRestore);
         _logger = new JsonlEventLogger();
 
         if (_power.RecoverUnfinishedJournalIfPresent())
@@ -69,6 +72,9 @@ public partial class MainWindow : Window
         }
 
         LoadConfigToUi();
+        BatteryPage.LimitToggled += OnChargeLimitToggled;
+        BatteryPage.FullChargeToggled += OnFullChargeToggled;
+        UpdateChargeLimitUi();
 
         _trayIcon = CreateTrayIcon();
         UpdateTrayIcon(null, System.Drawing.Color.FromArgb(16, 185, 129));
@@ -171,20 +177,22 @@ public partial class MainWindow : Window
 
         // Like the fan reader, stay off the HP BIOS interface while ACPI settles after resume.
         var fanTransition = snapshot.IsInResumeGracePeriod
-            ? FanTransition.None
+            ? BiosTransition.None
             : _fanController.Sync(decision.ShouldEnableMaxFan, DateTimeOffset.UtcNow);
         switch (fanTransition)
         {
-            case FanTransition.Engaged:
+            case BiosTransition.Engaged:
                 AppendEvent("WARN", "Fan", $"Otomatik Max Fan açıldı (CPU {snapshot.CpuTempC?.ToString("F0") ?? "--"}°C, GPU {snapshot.GpuTempC?.ToString("F0") ?? "--"}°C).", snapshot.CpuTempC, snapshot.CpuPackagePowerW, snapshot.GpuTempC, decision.State);
                 break;
-            case FanTransition.Restored:
+            case BiosTransition.Restored:
                 AppendEvent("INFO", "Fan", "Fanlar BIOS Otomatik moduna geri bırakıldı.", snapshot.CpuTempC, snapshot.CpuPackagePowerW, snapshot.GpuTempC, decision.State);
                 break;
-            case FanTransition.Faulted:
+            case BiosTransition.Faulted:
                 AppendEvent("WARN", "Fan", "HP BIOS fan komutuna yanıt vermiyor; daha sonra yeniden denenecek.", snapshot.CpuTempC, snapshot.CpuPackagePowerW, snapshot.GpuTempC, decision.State);
                 break;
         }
+
+        SyncChargeLimit(snapshot, decision.State);
 
         if (decision.State != _lastLoggedState)
         {
@@ -213,6 +221,7 @@ public partial class MainWindow : Window
         {
             UpdateHistory(snapshot.CpuTempC, snapshot.GpuTempC);
             UpdateUi(snapshot, decision);
+            UpdateChargeLimitUi();
 
             if (windowVisible)
             {
@@ -232,6 +241,50 @@ public partial class MainWindow : Window
         else if (decision.ShouldHibernateNow && !_countdownOpen)
         {
             TriggerSafeHibernate();
+        }
+    }
+
+    private void SyncChargeLimit(TelemetrySnapshot s, GuardState state)
+    {
+        if (s.IsInResumeGracePeriod)
+        {
+            return;
+        }
+
+        var transition = _chargeLimiter.Sync(_config.EnableChargeLimit, s.BatteryPercent, DateTimeOffset.UtcNow);
+        SaveChargeRestoreFlag();
+
+        // A BIOS without this switch fails on every retry, so log only the first failure.
+        if (transition == BiosTransition.Faulted && !_chargeLimitFaulted)
+        {
+            AppendEvent("WARN", "Battery", "HP BIOS şarj komutunu doğrulamadı; daha sonra yeniden denenecek.", s.CpuTempC, s.CpuPackagePowerW, s.GpuTempC, state);
+        }
+        else if (transition is BiosTransition.Engaged or BiosTransition.Restored)
+        {
+            AppendEvent("INFO", "Battery", transition == BiosTransition.Engaged ? $"Pil koruma: şarj durduruldu (%{s.BatteryPercent})." : "Pil koruma: normal şarja dönüldü.", s.CpuTempC, s.CpuPackagePowerW, s.GpuTempC, state);
+        }
+
+        if (transition != BiosTransition.None)
+        {
+            _chargeLimitFaulted = transition == BiosTransition.Faulted;
+        }
+    }
+
+    private void SaveChargeRestoreFlag()
+    {
+        if (_config.ChargeLimitNeedsRestore == _chargeLimiter.NeedsRestore)
+        {
+            return;
+        }
+
+        _config.ChargeLimitNeedsRestore = _chargeLimiter.NeedsRestore;
+        try
+        {
+            _config.Save();
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            // A locked config file must not interrupt thermal protection; the next save carries the flag.
         }
     }
 
@@ -314,7 +367,7 @@ public partial class MainWindow : Window
         }
 
         PowerModeText.Text = s.IsOnAcPower
-            ? $"PRİZDE  {s.BatteryPercent?.ToString() ?? "--"}%"
+            ? $"PRİZDE  {s.BatteryPercent?.ToString() ?? "--"}%{(_chargeLimiter.IsActive ? "  •  ŞARJ DURDU" : _chargeLimitFaulted ? "  •  ŞARJ HATASI" : "")}"
             : s.BatteryDischargeW.HasValue
                 ? $"PİLDE  {s.BatteryPercent?.ToString() ?? "--"}%  •  {s.BatteryDischargeW.Value:F0}W"
                 : $"PİLDE  {s.BatteryPercent?.ToString() ?? "--"}%";
@@ -756,8 +809,14 @@ public partial class MainWindow : Window
 
     private void Nav_Changed(object sender, RoutedEventArgs e)
     {
-        if (LiveView is null || LogsView is null || SettingsView is null) return;
+        if (LiveView is null || BatteryPage is null || LogsView is null || SettingsView is null) return;
         LiveView.Visibility = NavLive.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        BatteryPage.Visibility = NavBattery.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        if (BatteryPage.Visibility == Visibility.Visible)
+        {
+            BatteryPage.RefreshIfStale();
+        }
+
         LogsView.Visibility = NavLogs.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         SettingsView.Visibility = NavSettings.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -783,6 +842,29 @@ public partial class MainWindow : Window
         StartMenuShortcutCheck.IsChecked = _integration.HasStartMenuShortcut();
         StartupTaskCheck.IsChecked = _integration.IsStartupTaskRegistered();
         UpdateBypassButtonUi();
+    }
+
+    private void UpdateChargeLimitUi() => BatteryPage.ShowLimit(
+        !_config.EnableChargeLimit ? ChargeLimitStatus.Off
+        : _chargeLimitFaulted ? ChargeLimitStatus.Faulted
+        : _chargeLimiter.FullChargeRequested ? ChargeLimitStatus.ChargingToFull
+        : _chargeLimiter.IsActive ? ChargeLimitStatus.Stopped
+        : ChargeLimitStatus.Waiting);
+
+    private void OnChargeLimitToggled(bool enabled)
+    {
+        _config.EnableChargeLimit = enabled;
+        _config.Save();
+        _chargeLimitFaulted = false;
+        UpdateChargeLimitUi();
+        AppendEvent("INFO", "Config", $"Pil koruma (%{HpChargeLimiter.StopPercent} şarj sınırı): {(enabled ? "AÇIK" : "KAPALI")}", null, null, null, _engine.CurrentState);
+    }
+
+    private void OnFullChargeToggled()
+    {
+        _chargeLimiter.FullChargeRequested = !_chargeLimiter.FullChargeRequested;
+        UpdateChargeLimitUi();
+        AppendEvent("INFO", "Battery", _chargeLimiter.FullChargeRequested ? "Pil bir kez %100'e kadar doldurulacak." : "Tam şarj iptal edildi.", null, null, null, _engine.CurrentState);
     }
 
     private void UpdateBypassButtonUi()
@@ -1004,6 +1086,8 @@ public partial class MainWindow : Window
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         _hotkeys.Dispose();
         _fanController.Dispose();
+        _chargeLimiter.Dispose();
+        SaveChargeRestoreFlag();
         _power.Dispose();
         _telemetry.Dispose();
         _trayIcon.Visible = false;

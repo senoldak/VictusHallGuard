@@ -80,6 +80,11 @@ public sealed class AppConfig
     public int AutoMaxFanTriggerSeconds { get; set; } = 6;
     public int AutoMaxFanRecoverySeconds { get; set; } = 20;
 
+    // Opt-in battery charge limit (stops at 80%, resumes at 75%)
+    public bool EnableChargeLimit { get; set; } = false;
+    /// <summary>Set while charging may be blocked, so the next launch can undo it after a crash.</summary>
+    public bool ChargeLimitNeedsRestore { get; set; } = false;
+
     // Floating HUD widget
     public bool ShowFloatingWidget { get; set; } = false;
     public bool WidgetTopmost { get; set; } = true;

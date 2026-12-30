@@ -1,0 +1,78 @@
+<UserControl x:Class="VictusHallGuard.UI.BatteryView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="10"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Health, usage counts and the charge limit -->
+        <Border Grid.Row="0" Background="{StaticResource PaperWhite}" BorderBrush="{StaticResource RuleLine}" BorderThickness="1" CornerRadius="4">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="30*"/>
+                    <ColumnDefinition Width="1"/>
+                    <ColumnDefinition Width="33*"/>
+                    <ColumnDefinition Width="1"/>
+                    <ColumnDefinition Width="37*"/>
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Margin="20,14" VerticalAlignment="Center">
+                    <TextBlock Text="PİL SAĞLIĞI" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource InkMuted}"/>
+                    <TextBlock x:Name="HealthText" Text="--" FontFamily="{StaticResource FontDisplay}" FontSize="46" FontWeight="Light" Foreground="{StaticResource InkBlack}"/>
+                    <TextBlock x:Name="CapacityText" Text="Pil raporu okunuyor…" FontSize="11.5" Foreground="{StaticResource InkBody}" TextWrapping="Wrap"/>
+                </StackPanel>
+                <Rectangle Grid.Column="1" Fill="{StaticResource RuleSoft}"/>
+
+                <StackPanel Grid.Column="2" Margin="20,14" VerticalAlignment="Center">
+                    <TextBlock Text="TAM ŞARJ DÖNGÜSÜ (HESAPLANAN)" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource InkMuted}"/>
+                    <TextBlock x:Name="CycleText" Text="--" FontFamily="{StaticResource FontMono}" FontSize="18" FontWeight="Bold" Foreground="{StaticResource InkBlack}" Margin="0,2,0,0"/>
+                    <TextBlock x:Name="CycleNote" FontSize="11" Foreground="{StaticResource InkMuted}"/>
+                    <Rectangle Height="1" Fill="{StaticResource RuleSoft}" Margin="0,9"/>
+                    <TextBlock Text="SON 14 GÜNDE ŞARJ" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource InkMuted}"/>
+                    <TextBlock x:Name="ChargeCountText" Text="--" FontFamily="{StaticResource FontMono}" FontSize="18" FontWeight="Bold" Foreground="{StaticResource InkBlack}" Margin="0,2,0,0"
+                               ToolTip="Fişe takılıp pilin en az %10 dolduğu şarjlar"/>
+                </StackPanel>
+                <Rectangle Grid.Column="3" Fill="{StaticResource RuleSoft}"/>
+
+                <StackPanel Grid.Column="4" Margin="20,14" VerticalAlignment="Center">
+                    <TextBlock Text="PİL KORUMA" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource InkMuted}" Margin="0,0,0,8"/>
+                    <CheckBox x:Name="LimitCheck" Content="Şarjı %80'de durdur" Style="{StaticResource SwissSwitch}" Click="Limit_Click"
+                              ToolTip="%75'e inince yeniden başlar. Yalnızca uygulama açıkken çalışır."/>
+                    <TextBlock x:Name="LimitStateText" FontSize="11.5" Foreground="{StaticResource InkBody}" TextWrapping="Wrap" Margin="0,8,0,10"/>
+                    <Button x:Name="FullChargeButton" Style="{StaticResource PaperButton}" HorizontalAlignment="Left" Padding="12,5" FontSize="11.5" Click="FullCharge_Click"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Background="{StaticResource PaperWhite}" BorderBrush="{StaticResource RuleLine}" BorderThickness="1" CornerRadius="4" Padding="16,12">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="PİL SAĞLIĞI  •  FABRİKA KAPASİTESİNE GÖRE" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource InkMuted}" Margin="0,0,0,8"/>
+                    <Canvas x:Name="HealthCanvas" ClipToBounds="True" SizeChanged="Canvas_SizeChanged"/>
+                </DockPanel>
+            </Border>
+
+            <Border Grid.Column="2" Background="{StaticResource PaperWhite}" BorderBrush="{StaticResource RuleLine}" BorderThickness="1" CornerRadius="4" Padding="16,12">
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Rectangle Width="12" Height="4" Fill="{StaticResource InkMuted}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                            <TextBlock Text="Prizde" FontSize="11" Foreground="{StaticResource InkBody}"/>
+                        </StackPanel>
+                        <TextBlock Text="ŞARJ SEVİYESİ  •  SON 7 GÜN" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource InkMuted}"/>
+                    </DockPanel>
+                    <Canvas x:Name="LevelCanvas" ClipToBounds="True" SizeChanged="Canvas_SizeChanged"/>
+                </DockPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

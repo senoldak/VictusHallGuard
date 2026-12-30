@@ -12,7 +12,7 @@
 - **Signals:** `SwissRed #DC2626` (sole primary action & danger), `SwissGreen #059669`, `SwissAmber #D97706`, `SwissCobalt #2563EB`
 
 ## Topology
-1. **Left 68px Dark Anodized Spine:** Live status LED + `VH` mark, 3 clean icon views (`Canlı`, `Günlük`, `Ayarlar`), bottom quick actions (`Ekran`, `Test`).
+1. **Left 68px Dark Anodized Spine:** Live status LED + `VH` mark, 4 clean icon views (`Canlı`, `Pil`, `Günlük`, `Ayarlar`), bottom quick actions (`Ekran`, `Test`).
 2. **Top 52px Studio Header (`WindowChrome`):** Brand, board spec, status pill, sole primary red action (`Çantaya Koy • Hibernate S4`), custom caption controls.
 3. **Full-Width Live Stage:** Physical 240° thermal Arc Gauge + 58pt light display temperature paired with a 4-row Swiss ruled spec table above a millimeter-grid 120s chart and session peak strip.
 4. **Bottom 46px Status Strip:** AC/Battery state, idle progress bar, and Stay-Awake Bypass toggle.

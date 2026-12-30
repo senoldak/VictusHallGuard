@@ -3,7 +3,7 @@ using System.Management;
 namespace VictusHallGuard.Services.Telemetry;
 
 /// <summary>
-/// Single entry point for HP BIOS WMI calls (root\wmi:hpqBIntM, Command 0x20008).
+/// Single entry point for HP BIOS WMI calls (root\wmi:hpqBIntM, Command 0x20008 unless given).
 /// Calls are serialized and have no timeout of their own, so never call this on the UI thread.
 /// </summary>
 public static class HpBiosWmi
@@ -14,7 +14,7 @@ public static class HpBiosWmi
     private static readonly object Gate = new();
 
     /// <summary>Returns the response bytes, or null when the BIOS rejected the call or it failed.</summary>
-    public static byte[]? Invoke(uint subCommand, byte[] payload)
+    public static byte[]? Invoke(uint subCommand, byte[] payload, uint command = CommandGaming, string method = "hpqBIOSInt128")
     {
         lock (Gate)
         {
@@ -23,7 +23,7 @@ public static class HpBiosWmi
                 using var inClass = new ManagementClass(WmiNamespace, "hpqBDataIn", null);
                 using var inData = inClass.CreateInstance();
                 inData["Sign"] = SecuSign;
-                inData["Command"] = CommandGaming;
+                inData["Command"] = command;
                 inData["CommandType"] = subCommand;
                 inData["Size"] = (uint)payload.Length;
                 inData["hpqBData"] = payload;
@@ -33,9 +33,9 @@ public static class HpBiosWmi
                 {
                     using (instance)
                     {
-                        using var inParams = instance.GetMethodParameters("hpqBIOSInt128");
+                        using var inParams = instance.GetMethodParameters(method);
                         inParams["InData"] = inData;
-                        using var outParams = instance.InvokeMethod("hpqBIOSInt128", inParams, null);
+                        using var outParams = instance.InvokeMethod(method, inParams, null);
 
                         return outParams?["OutData"] is ManagementBaseObject outData && outData["rwReturnCode"] is 0u
                             ? outData["Data"] as byte[] ?? []

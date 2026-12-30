@@ -28,7 +28,7 @@ On the HP Victus 16 series, the Hall (lid) sensor and the chassis/heatpipe IR se
 - **Zero-Wake Battery & dGPU Diagnostics:** Tracks live battery discharge rate (`W`) via Windows WMI (`BatteryStatus.DischargeRate`) and flags background processes holding VRAM handles on the dGPU without calling `nvml.dll` or `nvidia-smi`.
 
 ### Zero-EC-Write by Default
-- With default settings, the app never writes to the Embedded Controller (EC) or sends fan commands; fan speeds are only read (`0x2D`).
+- With default settings, the app never writes to the Embedded Controller (EC) or sends fan or charging commands; fan speeds are only read (`0x2D`).
 - **Automatic Max Fan (Opt-In, Off by Default):** When enabled in Settings, runs both fans at full speed through the HP BIOS WMI interface once the CPU reaches 80°C or the GPU reaches 70°C for 6 seconds. Control returns to BIOS Auto after 20 seconds at or below 68°C (CPU) and 58°C (GPU), and also on hibernate, sleep, exit, or the next launch after a crash.
 - Max Fan is reported as active only after both fans are measured at speed. Tested only on motherboard `8BD4`; other tools that control the fans may conflict with it.
 
@@ -42,6 +42,11 @@ On the HP Victus 16 series, the Hall (lid) sensor and the chassis/heatpipe IR se
 - **Low-Battery Failsafe:** Automatically hibernates (`S4`) below **8% battery**.
 - **Cool Battery Mode (Enabled by Default):** Caps CPU Boost on battery using `PROCTHROTTLEMAX = 99%` and `PERFBOOSTMODE = 0` via the crash-safe Power Journal (automatically restored on AC, settings toggle, exit, or crash recovery).
 - **Idle-Hot dGPU & Battery-Leak Warnings:** Raises non-destructive diagnostic warnings (with a 5-minute tray balloon cooldown) if the dGPU stays hot while idle (`>= 70°C`, `<= 5%` load for 20s) or if battery drain stays high while CPU power is low (`>= 25 W` discharge, `<= 12 W` CPU for 20s).
+
+### Battery Health & Charge Limit
+- **Charge Limit (Opt-In, Off by Default):** Stops charging at **80%** and resumes at **75%** through the HP BIOS charge-inhibit switch (`0x2B`), while the laptop keeps running on AC. **Charge to 100% once** lifts the limit for a single full charge. Normal charging returns when the limit is turned off, on exit, or on the next launch after a crash.
+- The limit is reported as active only after the BIOS confirms it. It holds only while the app is running: the battery may charge past 80% during sleep, hibernate, or shutdown. A battery already above 80% stays there until it is used. Tested only on motherboard `8BD4` (BIOS F.31).
+- **Battery Page:** Shows health against factory capacity, the health trend, the charge level over the last 7 days, and the number of charges in the last 14 days, all from the Windows battery report. The firmware cycle counter reads 0 on `8BD4`, so full cycles are estimated from the energy drawn from the battery.
 
 ### Daily Usability & Live Controls
 - **Live System Tray Icon:** Displays real-time 2-digit CPU temperature directly in the taskbar.
@@ -87,9 +92,9 @@ dotnet publish src/VictusHallGuard/VictusHallGuard.csproj -c Release -r win-x64 
 src/VictusHallGuard/
 ├── Models/          # Guard state, configuration, and session statistics
 ├── Services/
-│   ├── Guard/       # Thermal guard engine, crash-safe power journal, process monitor
-│   └── Telemetry/   # HWiNFO64, PawnIO/LHM, NVML, and sensor sanity filters
-└── UI/              # Main dashboard, Floating Mini HUD, and Emergency Countdown
+│   ├── Guard/       # Thermal guard engine, crash-safe power journal, HP BIOS fan and charge control
+│   └── Telemetry/   # HWiNFO64, PawnIO/LHM, NVML, battery report, and sensor sanity filters
+└── UI/              # Battery page, Floating Mini HUD, and Emergency Countdown
 tests/VictusHallGuard.Tests/
 ```
 
