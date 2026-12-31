@@ -46,6 +46,12 @@ public abstract class HpBiosToggle : IDisposable
     public bool NeedsRestore => _needsRestore;
     public bool IsBusy => _pending is { IsCompleted: false };
 
+    /// <summary>True when the engaged setting has changed and must be sent again without waiting for the refresh.</summary>
+    protected virtual bool IsOutdated => false;
+
+    /// <summary>Tells the call in progress to stop waiting for confirmation.</summary>
+    protected void Supersede() => _superseded.Cancel();
+
     /// <summary>
     /// Moves the hardware toward the requested state without blocking.
     /// Returns the transition confirmed since the previous call, for event logging.
@@ -64,7 +70,7 @@ public abstract class HpBiosToggle : IDisposable
         }
 
         bool keepAliveDue = (nowUtc - _lastKeepAliveUtc).TotalSeconds >= KeepAliveIntervalSeconds;
-        if (shouldEngage ? !IsActive || keepAliveDue : _needsRestore)
+        if (shouldEngage ? !IsActive || keepAliveDue || IsOutdated : _needsRestore)
         {
             Start(shouldEngage, nowUtc);
         }

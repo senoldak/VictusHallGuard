@@ -71,7 +71,7 @@ public sealed class AppConfig
     public bool EnableCriticalAudioAlert { get; set; } = true;
     public bool EnableGlobalHotkeys { get; set; } = true;
 
-    // Opt-in automatic HP WMI Max Fan cooling (default off to preserve Zero-EC-Write baseline)
+    // Opt-in automatic HP WMI Max Fan cooling
     public bool EnableAutoMaxFan { get; set; } = false;
     public double AutoMaxFanCpuTriggerTempC { get; set; } = 80.0;
     public double AutoMaxFanCpuRecoveryTempC { get; set; } = 68.0;
@@ -79,6 +79,9 @@ public sealed class AppConfig
     public double AutoMaxFanGpuRecoveryTempC { get; set; } = 58.0;
     public int AutoMaxFanTriggerSeconds { get; set; } = 6;
     public int AutoMaxFanRecoverySeconds { get; set; } = 20;
+
+    // Smart fan, on by default because BIOS Auto left the fans at 0 RPM at 74°C on 8BD4: holds about 70°C with the lowest speed that works; full speed stays as backup
+    public bool EnableSmartFan { get; set; } = true;
 
     // Opt-in battery charge limit (stops at 80%, resumes at 75%)
     public bool EnableChargeLimit { get; set; } = false;
@@ -220,7 +223,8 @@ public sealed record GuardDecision(
     bool ShouldShowEmergencyCountdown,
     bool ShouldHibernateNow,
     string StatusMessage,
-    bool ShouldEnableMaxFan
+    bool ShouldEnableMaxFan,
+    int SmartFanLevel = 0
 );
 
 public sealed record GuardEventRecord(

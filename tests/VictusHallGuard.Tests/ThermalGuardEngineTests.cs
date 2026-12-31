@@ -230,7 +230,8 @@ public sealed class ThermalGuardEngineTests
     public void AutoMaxFan_Is_Disabled_By_Default()
     {
         var engine = new ThermalGuardEngine();
-        var cfg = new AppConfig();
+        var cfg = new AppConfig { EnableSmartFan = false };
+        Assert.False(cfg.EnableAutoMaxFan);
         var t = new DateTimeOffset(2026, 12, 23, 1, 0, 0, TimeSpan.Zero);
 
         var hot = MakeSnap(t, 85.0) with { GpuTempC = 82.0, GpuState = GpuState.Active };
@@ -242,7 +243,7 @@ public sealed class ThermalGuardEngineTests
     public void AutoMaxFan_Triggers_On_Hot_Gpu_And_Recovers_With_Hysteresis()
     {
         var engine = new ThermalGuardEngine();
-        var cfg = new AppConfig { EnableAutoMaxFan = true };
+        var cfg = new AppConfig { EnableAutoMaxFan = true, EnableSmartFan = false };
         var t = new DateTimeOffset(2026, 12, 23, 1, 0, 0, TimeSpan.Zero);
 
         // Cool CPU (55C), hot active GPU (72C >= 70C trigger)
@@ -264,7 +265,7 @@ public sealed class ThermalGuardEngineTests
     public void AutoMaxFan_Releases_When_Both_Sensors_Unavailable()
     {
         var engine = new ThermalGuardEngine();
-        var cfg = new AppConfig { EnableAutoMaxFan = true };
+        var cfg = new AppConfig { EnableAutoMaxFan = true, EnableSmartFan = false };
         var t = new DateTimeOffset(2026, 12, 23, 1, 0, 0, TimeSpan.Zero);
 
         var hotCpu = MakeSnap(t, 82.0);
@@ -288,7 +289,7 @@ public sealed class ThermalGuardEngineTests
     public void AutoMaxFan_Stays_On_Through_Whole_Hibernate_Countdown(bool lowBattery)
     {
         var engine = new ThermalGuardEngine();
-        var cfg = new AppConfig { EnableAutoMaxFan = true };
+        var cfg = new AppConfig { EnableAutoMaxFan = true, EnableSmartFan = false };
         var t = new DateTimeOffset(2026, 12, 23, 1, 0, 0, TimeSpan.Zero);
 
         var hot = MakeSnap(t, 85.0);
@@ -306,13 +307,51 @@ public sealed class ThermalGuardEngineTests
         }
     }
 
+    [Fact]
+    public void SmartFan_Holds_A_Level_And_Uses_Full_Speed_Only_As_Backup()
+    {
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig { EnableSmartFan = true, EnableAutoMaxFan = true };
+        var t = new DateTimeOffset(2026, 12, 23, 1, 0, 0, TimeSpan.Zero);
+        GuardDecision At(int s, double? temp, SensorHealth health = SensorHealth.Healthy) =>
+            engine.Evaluate(MakeSnap(t.AddSeconds(s), temp, health: health), cfg);
+
+        // 82C would trigger plain Automatic Max Fan; the smart fan keeps handling it.
+        for (int s = 0; s <= 20; s += 2) Assert.False(At(s, 82).ShouldEnableMaxFan);
+        Assert.InRange(At(22, 82).SmartFanLevel, SmartFanGovernor.MinLevel, SmartFanGovernor.MaxLevel);
+
+        At(24, 88);
+        Assert.True(At(30, 88).ShouldEnableMaxFan);
+        At(32, 74);
+        var handover = At(52, 74);
+        Assert.False(handover.ShouldEnableMaxFan);
+        Assert.Equal(SmartFanGovernor.MaxLevel, handover.SmartFanLevel);
+
+        Assert.Equal(SmartFanGovernor.MaxLevel, At(54, null, SensorHealth.Degraded).SmartFanLevel);
+        Assert.Equal(0, At(56, null, SensorHealth.Unavailable).SmartFanLevel);
+    }
+
+    [Fact]
+    public void SmartFan_Is_On_By_Default_And_Released_When_Turned_Off()
+    {
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig();
+        var t = new DateTimeOffset(2026, 12, 23, 1, 0, 0, TimeSpan.Zero);
+
+        // A settings file from before the smart fan has no entry for it and gets the default too.
+        Assert.True(System.Text.Json.JsonSerializer.Deserialize<AppConfig>("{}")!.EnableSmartFan);
+        Assert.True(engine.Evaluate(MakeSnap(t.AddSeconds(2), 80), cfg).SmartFanLevel > 0);
+        cfg.EnableSmartFan = false;
+        Assert.Equal(0, engine.Evaluate(MakeSnap(t.AddSeconds(4), 80), cfg).SmartFanLevel);
+    }
+
     [Theory]
     [InlineData(GpuState.D3ColdOrSleeping)]
     [InlineData(GpuState.Active)]
     public void AutoMaxFan_Holds_Through_Brief_Cpu_Dropout(GpuState gpuState)
     {
         var engine = new ThermalGuardEngine();
-        var cfg = new AppConfig { EnableAutoMaxFan = true };
+        var cfg = new AppConfig { EnableAutoMaxFan = true, EnableSmartFan = false };
         var t = new DateTimeOffset(2026, 12, 23, 1, 0, 0, TimeSpan.Zero);
 
         double? gpuTemp = gpuState == GpuState.Active ? 45.0 : null;

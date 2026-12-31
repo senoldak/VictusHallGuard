@@ -7,11 +7,14 @@ namespace VictusHallGuard.Tests;
 
 public sealed class HpWmiFanTests
 {
+    private const int Auto = HpWmiFanController.Auto;
+    private const int Max = HpWmiFanController.Max;
+
     private static readonly DateTimeOffset T = new(2026, 12, 23, 1, 0, 0, TimeSpan.Zero);
 
     private static BiosTransition SyncAndSettle(HpWmiFanController fan, bool want, double seconds)
     {
-        var result = fan.Sync(want, T.AddSeconds(seconds));
+        var result = fan.Sync(want ? Max : Auto, T.AddSeconds(seconds));
         Assert.True(SpinWait.SpinUntil(() => !fan.IsBusy, 5000));
         return result;
     }
@@ -20,7 +23,7 @@ public sealed class HpWmiFanTests
     public void Engages_Refreshes_And_Restores()
     {
         var calls = new ConcurrentQueue<bool>();
-        using var fan = new HpWmiFanController((on, _) => { calls.Enqueue(on); return true; });
+        using var fan = new HpWmiFanController((on, _) => { calls.Enqueue(on != Auto); return true; });
 
         SyncAndSettle(fan, true, 0);
         Assert.Equal(BiosTransition.Engaged, SyncAndSettle(fan, true, 2));
@@ -42,7 +45,7 @@ public sealed class HpWmiFanTests
     public void Startup_Restores_Once_Only_When_Asked(bool restoreFirst, int expectedCalls)
     {
         var calls = new ConcurrentQueue<bool>();
-        using var fan = new HpWmiFanController((on, _) => { calls.Enqueue(on); return true; }, restoreFirst);
+        using var fan = new HpWmiFanController((on, _) => { calls.Enqueue(on != Auto); return true; }, restoreFirst);
 
         for (int s = 0; s <= 6; s += 2) SyncAndSettle(fan, false, s);
         Assert.Equal(expectedCalls, calls.Count);
@@ -73,7 +76,7 @@ public sealed class HpWmiFanTests
     public void Failed_Restore_Is_Not_Reported_As_Success_And_Is_Retried()
     {
         bool acceptRestore = false;
-        using var fan = new HpWmiFanController((on, _) => on || acceptRestore);
+        using var fan = new HpWmiFanController((on, _) => on != Auto || acceptRestore);
         SyncAndSettle(fan, true, 0);
         SyncAndSettle(fan, true, 2);
 
@@ -91,19 +94,19 @@ public sealed class HpWmiFanTests
     {
         using var release = new ManualResetEventSlim();
         var calls = new ConcurrentQueue<bool>();
-        using var fan = new HpWmiFanController((on, _) => { release.Wait(); calls.Enqueue(on); return true; });
+        using var fan = new HpWmiFanController((on, _) => { release.Wait(); calls.Enqueue(on != Auto); return true; });
 
         var clock = Stopwatch.StartNew();
-        fan.Sync(true, T);
-        Assert.Equal(BiosTransition.Faulted, fan.Sync(true, T.AddSeconds(31)));
-        Assert.Equal(BiosTransition.None, fan.Sync(true, T.AddSeconds(33)));
+        fan.Sync(Max, T);
+        Assert.Equal(BiosTransition.Faulted, fan.Sync(Max, T.AddSeconds(31)));
+        Assert.Equal(BiosTransition.None, fan.Sync(Max, T.AddSeconds(33)));
         Assert.False(fan.RestoreAutoFan(TimeSpan.FromMilliseconds(50)));
         Assert.True(clock.ElapsedMilliseconds < 2000);
 
         release.Set();
         Assert.True(SpinWait.SpinUntil(() => !fan.IsBusy, 5000));
         Assert.Equal([true, false], calls);
-        fan.Sync(false, T.AddSeconds(35));
+        fan.Sync(Auto, T.AddSeconds(35));
         Assert.False(fan.IsMaxFanActive);
     }
 
@@ -120,13 +123,13 @@ public sealed class HpWmiFanTests
             return cmd == rejected ? null : [58, 61];
         }
 
-        Assert.True(HpWmiFanController.SendFanCommands(engage, Invoke, CancellationToken.None, 3, 1));
+        Assert.True(HpWmiFanController.SendFanCommands(engage ? Max : Auto, Invoke, CancellationToken.None, 3, 1));
         Assert.Equal(expected, string.Join(' ', sent));
 
         foreach (uint cmd in new uint[] { 0x10, 0x27, engage ? 0x2Du : 0x2Eu })
         {
             rejected = cmd;
-            Assert.False(HpWmiFanController.SendFanCommands(engage, Invoke, CancellationToken.None, 3, 1));
+            Assert.False(HpWmiFanController.SendFanCommands(engage ? Max : Auto, Invoke, CancellationToken.None, 3, 1));
         }
     }
 
@@ -138,7 +141,7 @@ public sealed class HpWmiFanTests
     public void Engage_Is_Confirmed_Only_When_Both_Fans_Spin_Up(int cpu, int gpu, bool confirmed)
     {
         byte[]? Invoke(uint cmd, byte[] p) => cmd == 0x2D ? [(byte)cpu, (byte)gpu] : [0, 0];
-        Assert.Equal(confirmed, HpWmiFanController.SendFanCommands(true, Invoke, CancellationToken.None, 3, 1));
+        Assert.Equal(confirmed, HpWmiFanController.SendFanCommands(Max, Invoke, CancellationToken.None, 3, 1));
     }
 
     [Fact]
@@ -153,11 +156,105 @@ public sealed class HpWmiFanTests
             return [0, 0];
         }, superseded));
 
-        fan.Sync(true, T);
+        fan.Sync(Max, T);
         Assert.True(engaging.Wait(5000));
         Assert.False(fan.IsMaxFanActive);
         Assert.True(fan.RestoreAutoFan(TimeSpan.FromSeconds(2)));
         Assert.Equal(0x2Eu, sent.Last());
+    }
+
+    [Fact]
+    public void Level_Changes_Are_Sent_At_Once_And_Refreshed()
+    {
+        var calls = new ConcurrentQueue<int>();
+        using var fan = new HpWmiFanController((target, _) => { calls.Enqueue(target); return true; });
+        BiosTransition Step(int target, double s)
+        {
+            var result = fan.Sync(target, T.AddSeconds(s));
+            Assert.True(SpinWait.SpinUntil(() => !fan.IsBusy, 5000));
+            return result;
+        }
+
+        Step(20, 0);
+        Assert.Equal(BiosTransition.Engaged, Step(20, 2));
+        Assert.Equal(20, fan.ActiveLevel);
+        Step(25, 4);
+        Step(25, 6);
+        Step(Max, 8);
+        Assert.Equal(BiosTransition.None, Step(Max, 10));
+        Assert.True(fan.IsMaxFanActive);
+        Assert.Equal(0, fan.ActiveLevel);
+        Step(50, 12);
+        Step(50, 14);
+        Step(50, 88);
+        Step(50, 90);
+        Assert.Equal([20, 25, Max, 50, 50], calls);
+        Step(Auto, 92);
+        Assert.Equal(BiosTransition.Restored, Step(Auto, 94));
+        Assert.Equal(Auto, calls.Last());
+    }
+
+    [Fact]
+    public void Failed_Level_Change_Is_Retried_And_Not_Claimed()
+    {
+        bool accept = true;
+        using var fan = new HpWmiFanController((_, _) => accept);
+        void Step(int target, double s)
+        {
+            fan.Sync(target, T.AddSeconds(s));
+            Assert.True(SpinWait.SpinUntil(() => !fan.IsBusy, 5000));
+        }
+
+        Step(20, 0);
+        Step(20, 2);
+        accept = false;
+        Step(30, 4);
+        Step(30, 6);
+        Assert.Equal(20, fan.ActiveLevel);
+        accept = true;
+        Step(30, 8);
+        Step(30, 10);
+        Assert.Equal(30, fan.ActiveLevel);
+    }
+
+    [Fact]
+    public void Full_Speed_Does_Not_Wait_For_A_Level_To_Be_Confirmed()
+    {
+        using var waiting = new ManualResetEventSlim();
+        using var fan = new HpWmiFanController((target, superseded) =>
+        {
+            if (target == Max) return true;
+            waiting.Set();
+            superseded.WaitHandle.WaitOne(10_000);
+            return false;
+        });
+
+        var clock = Stopwatch.StartNew();
+        fan.Sync(20, T);
+        Assert.True(waiting.Wait(5000));
+        for (int s = 2; !fan.IsMaxFanActive && clock.ElapsedMilliseconds < 5000; s += 2)
+        {
+            fan.Sync(Max, T.AddSeconds(s));
+            SpinWait.SpinUntil(() => !fan.IsBusy, 1000);
+        }
+
+        Assert.True(fan.IsMaxFanActive);
+        Assert.True(clock.ElapsedMilliseconds < 5000);
+    }
+
+    [Fact]
+    public void Level_Command_Leaves_Max_Fan_And_Tolerates_One_Bad_Reading()
+    {
+        var sent = new List<string>();
+        int reads = 0;
+        byte[]? Invoke(uint cmd, byte[] p)
+        {
+            sent.Add($"{cmd:X}:{p[0]},{p[1]}");
+            return cmd != 0x2D ? [0, 0] : ++reads == 1 ? [0, 0] : [30, 30];
+        }
+
+        Assert.True(HpWmiFanController.SendFanCommands(30, Invoke, CancellationToken.None, 3, 1));
+        Assert.Equal("10:0,0 27:0,0 2E:30,30 2D:0,0 2D:0,0", string.Join(' ', sent));
     }
 
     [Fact]

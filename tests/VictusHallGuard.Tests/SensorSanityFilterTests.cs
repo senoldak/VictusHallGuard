@@ -158,7 +158,7 @@ public sealed class SensorSanityFilterTests
         // Seen live: CPU spike engaged Max Fan, then NVML stayed at 59°C (> 58°C) for half an hour.
         var filter = new SensorSanityFilter();
         var engine = new ThermalGuardEngine();
-        var cfg = new AppConfig { EnableAutoMaxFan = true };
+        var cfg = new AppConfig { EnableAutoMaxFan = true, EnableSmartFan = false };
         bool Step(double s, double gpu, double cpu) =>
             engine.Evaluate(filter.Process(GpuSample(s, gpu, 0, cpu), 10), cfg).ShouldEnableMaxFan;
 
@@ -169,6 +169,23 @@ public sealed class SensorSanityFilterTests
         for (int s = 10; s <= 100; s += 2) on = Step(s, s % 22 == 0 ? 34 : 59, 40);
         Assert.False(on);
         for (int s = 102; s <= 600; s += 2) Assert.False(Step(s, 59, 40));
+    }
+
+    [Fact]
+    public void Smart_Fan_Is_Released_When_Idle_Gpu_Temperature_Is_Frozen()
+    {
+        var filter = new SensorSanityFilter();
+        var engine = new ThermalGuardEngine();
+        var cfg = new AppConfig();
+        int Step(double s, double cpu) =>
+            engine.Evaluate(filter.Process(GpuSample(s, 70, 0, cpu), 10), cfg).SmartFanLevel;
+
+        for (int s = 0; s < 40; s += 2) Step(s, 80);
+        Assert.True(Step(40, 80) > 0);
+
+        int level = 0;
+        for (int s = 42; s <= 600; s += 2) level = Step(s, 40);
+        Assert.Equal(0, level);
     }
 
     [Fact]

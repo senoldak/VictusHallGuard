@@ -6,7 +6,7 @@
 [![Build](https://img.shields.io/github/actions/workflow/status/senoldak/VictusHallGuard/build.yml?branch=main&style=flat-square)](https://github.com/senoldak/VictusHallGuard/actions/workflows/build.yml)
 [![MIT License](https://img.shields.io/badge/License-MIT-gray?style=flat-square)](LICENSE)
 
-A small Windows tray app that keeps an HP Victus 16 from overheating when its lid sensor cable is unplugged. It watches temperatures, hibernates the laptop if you forget it, and can limit battery charging to 80%.
+A small Windows tray app that keeps an HP Victus 16 from overheating when its lid sensor cable is unplugged. It watches temperatures, adjusts the fans, hibernates the laptop if you forget it, and can limit battery charging to 80%.
 
 It is built for and tested on one model: Victus 16-s0xxx, motherboard `8BD4`, Ryzen 7 7840HS, RTX 4060. The interface is in Turkish.
 
@@ -16,6 +16,7 @@ On the Victus 16, the lid (Hall) sensor and an infrared temperature sensor share
 
 - Closing the lid no longer puts the laptop to sleep, so it can overheat in a backpack.
 - OMEN Gaming Hub shows `--` instead of temperatures, and the firmware can fall back to a 45 W processor limit.
+- The fans can stay off while the processor heats up. On the test laptop with BIOS F.31, both fans read 0 RPM at 74°C.
 
 Many monitoring tools are no help here because they rely on the `WinRing0` driver, which Windows Defender blocks and some anti-cheat systems reject. VictusHallGuard does not use it.
 
@@ -49,9 +50,21 @@ It also hibernates when the battery falls to 8%.
 
 ### Fans
 
-Automatic Max Fan is off by default. When you turn it on, both fans run at full speed once the CPU stays at 80°C or the GPU at 70°C for 6 seconds. The BIOS takes over again after 20 seconds at or below 68°C (CPU) and 58°C (GPU).
+**Akıllı Fan** (smart fan) is on by default. It looks for the lowest fan speed that holds the processor and GPU near 70°C.
 
-Full speed is loud, and short temperature spikes can trigger it often. Other fan control tools may conflict with it.
+| Temperature | Fans |
+| --- | --- |
+| 65°C | Start at 2000 RPM |
+| Above 72°C | Speed up in small steps, to 5000 RPM at most |
+| Below 66°C | Slow down in small steps |
+| At or below 58°C for a minute | Go back to BIOS control |
+| CPU at 85°C or GPU at 80°C for 6 seconds | Run at full speed until both stay at or below 75°C for 20 seconds |
+
+A sudden rise in processor power also speeds up the fans before the temperature follows. Short spikes are smoothed out.
+
+**Otomatik Max Fan** (Automatic Max Fan) is off by default and has no speeds in between. Both fans run at full speed once the CPU stays at 80°C or the GPU at 70°C for 6 seconds. The BIOS takes over again after 20 seconds at or below 68°C (CPU) and 58°C (GPU). Full speed is loud, and short temperature spikes can trigger it often. While Akıllı Fan is on, its higher limits for full speed apply instead.
+
+Other fan control tools may conflict with either mode. Fan control was tested with BIOS F.31, but not yet under long gaming loads.
 
 ### Battery
 
@@ -83,7 +96,7 @@ About the widget's background list:
 
 ## Changes to your laptop
 
-With default settings, the app reads sensors and changes only the Windows CPU boost settings, which it restores afterwards. It sends no fan or charging commands until you turn those features on.
+With default settings, the app reads sensors, sets fan speeds, and changes the Windows CPU boost settings, which it restores afterwards. To stop fan commands, turn off both fan modes in Settings. It sends no charging commands until you turn the charge limit on.
 
 Fan and charge control go through HP's own BIOS interface and never write to the embedded controller directly. The app reports either feature as active only after measuring the fans at speed or reading the charge mode back. Both return to normal when you turn them off, when you exit, or at the next launch after a crash. The fans also return to normal before sleep or hibernation.
 

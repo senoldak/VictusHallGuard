@@ -8,7 +8,7 @@ The owner of this gaming/workstation laptop using it at a desk or carrying it in
 
 ## Core Mechanism & Guarantees
 - **Multi-layer zero-WinRing0 telemetry:** HWiNFO64 Shared Memory → signed PawnIO (`LibreHardwareMonitorLib 0.9.6`) → native `nvml.dll` with D3Cold anomaly filtering → Windows ACPI/PerfCounter fallback. Never shows false-green Healthy when CPU temperature is unavailable.
-- **Zero-EC-Write by default:** Sends no fan commands unless the user enables Automatic Max Fan, which uses HP BIOS WMI (never raw EC registers) and hands control back to BIOS Auto on cooldown, sleep, hibernate, exit, or the next launch after a crash.
+- **No raw EC writes:** Smart Fan (on by default; holds about 70°C at 2000–5000 RPM, with full speed as backup) and the opt-in Automatic Max Fan use HP BIOS WMI, never raw EC registers, and hand control back to BIOS Auto on cooldown, sleep, hibernate, exit, or the next launch after a crash.
 - **Opt-in charge limit:** Stops charging at 80% and resumes at 75% through HP BIOS WMI while the app runs, claims protection only after BIOS readback, and restores normal charging when turned off, on exit, or on the next launch after a crash.
 - **Graduated thermal protection:** 82°C Warning → 90°C Critical (crash-safe journaled CPU boost cap via `PROCTHROTTLEMAX`) → 95°C Emergency (30s cancellable countdown → `Hibernate S4`).
 - **Unattended-lid protection:** Replaces the missing Hall sensor with idle-based `Hibernate (S4)` (10 min battery / 20 min AC) plus a one-click `Hibernate (S4)` action and Stay-Awake bypass.

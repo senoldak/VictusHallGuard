@@ -53,6 +53,7 @@ public partial class MainWindow : Window
     private bool _backgroundScanFaulted;
     private System.Drawing.Color? _lastTrayColor;
     private int? _lastTrayRoundedTemp;
+    private bool _loggedMaxFan;
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(nint hIcon);
@@ -65,7 +66,7 @@ public partial class MainWindow : Window
         _telemetry = new CompositeTelemetryService();
         _engine = new ThermalGuardEngine();
         _power = new PowerMitigationService();
-        _fanController = new HpWmiFanController(restoreFirst: _config.EnableAutoMaxFan);
+        _fanController = new HpWmiFanController(restoreFirst: _config.EnableAutoMaxFan || _config.EnableSmartFan);
         _chargeLimiter = new HpChargeLimiter(restoreFirst: _config.ChargeLimitNeedsRestore);
         _logger = new JsonlEventLogger();
 
@@ -92,7 +93,7 @@ public partial class MainWindow : Window
         _pollTimer.Tick += PollTimer_Tick;
         _pollTimer.Start();
 
-        AppendEvent("INFO", "Startup", $"VictusHallGuard başlatıldı ({(_config.EnableAutoMaxFan ? "Otomatik Max Fan açık" : "Zero-EC-Write")}, S4 Hibernate koruması aktif).", null, null, null, GuardState.Normal);
+        AppendEvent("INFO", "Startup", $"VictusHallGuard başlatıldı ({(_config.EnableSmartFan ? "Akıllı Fan açık" : _config.EnableAutoMaxFan ? "Otomatik Max Fan açık" : "Zero-EC-Write")}, S4 Hibernate koruması aktif).", null, null, null, GuardState.Normal);
 
         DrawArcGauge(null);
         if (_config.ShowFloatingWidget)
@@ -140,7 +141,7 @@ public partial class MainWindow : Window
     {
         if (e.Mode == PowerModes.Suspend)
         {
-            // The BIOS does not reliably release Max Fan by itself, so never sleep with it on.
+            // The BIOS does not reliably release the fans by itself, so never sleep with them engaged.
             Dispatcher.Invoke(() =>
             {
                 _engine.ResetAfterHibernateOrResume();
@@ -179,13 +180,22 @@ public partial class MainWindow : Window
         }
 
         // Like the fan reader, stay off the HP BIOS interface while ACPI settles after resume.
+        int fanTarget = decision.ShouldEnableMaxFan ? HpWmiFanController.Max : decision.SmartFanLevel;
         var fanTransition = snapshot.IsInResumeGracePeriod
             ? BiosTransition.None
-            : _fanController.Sync(decision.ShouldEnableMaxFan, DateTimeOffset.UtcNow);
+            : _fanController.Sync(fanTarget, DateTimeOffset.UtcNow);
+        bool isMaxFan = _fanController.IsMaxFanActive;
         switch (fanTransition)
         {
+            case BiosTransition.Engaged when !isMaxFan:
+                AppendEvent("INFO", "Fan", $"Akıllı Fan devrede ({_fanController.ActiveLevel * 100} RPM, CPU {snapshot.CpuTempC?.ToString("F0") ?? "--"}°C).", snapshot.CpuTempC, snapshot.CpuPackagePowerW, snapshot.GpuTempC, decision.State);
+                break;
             case BiosTransition.Engaged:
+            case BiosTransition.None when isMaxFan && !_loggedMaxFan:
                 AppendEvent("WARN", "Fan", $"Otomatik Max Fan açıldı (CPU {snapshot.CpuTempC?.ToString("F0") ?? "--"}°C, GPU {snapshot.GpuTempC?.ToString("F0") ?? "--"}°C).", snapshot.CpuTempC, snapshot.CpuPackagePowerW, snapshot.GpuTempC, decision.State);
+                break;
+            case BiosTransition.None when !isMaxFan && _loggedMaxFan && _fanController.IsActive:
+                AppendEvent("INFO", "Fan", "Tam hız bitti; Akıllı Fan devam ediyor.", snapshot.CpuTempC, snapshot.CpuPackagePowerW, snapshot.GpuTempC, decision.State);
                 break;
             case BiosTransition.Restored:
                 AppendEvent("INFO", "Fan", "Fanlar BIOS Otomatik moduna geri bırakıldı.", snapshot.CpuTempC, snapshot.CpuPackagePowerW, snapshot.GpuTempC, decision.State);
@@ -194,6 +204,8 @@ public partial class MainWindow : Window
                 AppendEvent("WARN", "Fan", "HP BIOS fan komutuna yanıt vermiyor; daha sonra yeniden denenecek.", snapshot.CpuTempC, snapshot.CpuPackagePowerW, snapshot.GpuTempC, decision.State);
                 break;
         }
+
+        _loggedMaxFan = isMaxFan;
 
         SyncChargeLimit(snapshot, decision.State);
 
@@ -397,6 +409,13 @@ public partial class MainWindow : Window
                 ? $"MAX FAN (Oto) • {(s.CpuFanRpm.HasValue ? $"{s.CpuFanRpm}" : "--")} / {(s.GpuFanRpm.HasValue ? $"{s.GpuFanRpm}" : "--")} RPM"
                 : "MAX FAN (Oto)";
             FanRpmText.Foreground = BrushFromHex("#D97706");
+        }
+        else if (_fanController.ActiveLevel > 0)
+        {
+            FanRpmText.Text = s.CpuFanRpm.HasValue && s.GpuFanRpm.HasValue
+                ? $"AKILLI FAN • {s.CpuFanRpm} / {s.GpuFanRpm} RPM"
+                : $"AKILLI FAN • {_fanController.ActiveLevel * 100} RPM";
+            FanRpmText.Foreground = BrushFromHex("#3F424A");
         }
         else
         {
@@ -837,6 +856,7 @@ public partial class MainWindow : Window
         BoostCapCheck.IsChecked = _config.EnableBoostCapOnCritical;
         BatteryCoolCheck.IsChecked = _config.CapBoostOnBattery;
         PerfBoostDisableCheck.IsChecked = _config.UsePerfBoostModeDisable;
+        SmartFanCheck.IsChecked = _config.EnableSmartFan;
         AutoMaxFanCheck.IsChecked = _config.EnableAutoMaxFan;
         AutoHibernateCheck.IsChecked = _config.AutoHibernateOnEmergency;
         IdleGuardCheck.IsChecked = _config.EnableIdleLidGuard;
@@ -1101,6 +1121,7 @@ public partial class MainWindow : Window
         _config.EnableBoostCapOnCritical = BoostCapCheck.IsChecked == true;
         _config.CapBoostOnBattery = BatteryCoolCheck.IsChecked == true;
         _config.UsePerfBoostModeDisable = PerfBoostDisableCheck.IsChecked == true;
+        _config.EnableSmartFan = SmartFanCheck.IsChecked == true;
         _config.EnableAutoMaxFan = AutoMaxFanCheck.IsChecked == true;
         _config.AutoHibernateOnEmergency = AutoHibernateCheck.IsChecked == true;
         _config.EnableIdleLidGuard = IdleGuardCheck.IsChecked == true;

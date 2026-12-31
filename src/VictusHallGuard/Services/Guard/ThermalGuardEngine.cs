@@ -27,6 +27,12 @@ public sealed class ThermalGuardEngine
     private DateTimeOffset? _aboveEmergencySince;
     private DateTimeOffset? _idleHotGpuSince;
     private DateTimeOffset? _batteryLeakSince;
+    /// <summary>With the smart fan on, full speed waits for these, since the governor handles the range below.</summary>
+    public const double SmartFanMaxCpuTempC = 85.0;
+    public const double SmartFanMaxGpuTempC = 80.0;
+    public const double SmartFanMaxRecoveryTempC = 75.0;
+
+    private readonly SmartFanGovernor _smartFan = new();
     private bool _maxFanActive;
     private DateTimeOffset? _maxFanHotSince;
     private DateTimeOffset? _maxFanCoolSince;
@@ -64,12 +70,13 @@ public sealed class ThermalGuardEngine
         _maxFanActive = false;
         _maxFanHotSince = null;
         _maxFanCoolSince = null;
+        _smartFan.Reset();
         _countdownStartedAt = null;
     }
 
     private bool EvaluateAutoMaxFan(TelemetrySnapshot snapshot, AppConfig config, DateTimeOffset now)
     {
-        if (!config.EnableAutoMaxFan)
+        if (!config.EnableAutoMaxFan && !config.EnableSmartFan)
         {
             _maxFanActive = false;
             _maxFanHotSince = null;
@@ -95,12 +102,14 @@ public sealed class ThermalGuardEngine
             return false;
         }
 
-        bool isHot = (hasCpu && snapshot.CpuTempC!.Value >= config.AutoMaxFanCpuTriggerTempC)
-                  || (hasActiveGpu && snapshot.GpuTempC!.Value >= config.AutoMaxFanGpuTriggerTempC);
+        double Limit(double configured, double smart) => config.EnableSmartFan ? Math.Max(configured, smart) : configured;
+
+        bool isHot = (hasCpu && snapshot.CpuTempC!.Value >= Limit(config.AutoMaxFanCpuTriggerTempC, SmartFanMaxCpuTempC))
+                  || (hasActiveGpu && snapshot.GpuTempC!.Value >= Limit(config.AutoMaxFanGpuTriggerTempC, SmartFanMaxGpuTempC));
 
         bool isCool = !cpuDropout
-                   && (!hasCpu || snapshot.CpuTempC!.Value <= config.AutoMaxFanCpuRecoveryTempC)
-                   && (!hasActiveGpu || snapshot.GpuTempC!.Value <= config.AutoMaxFanGpuRecoveryTempC);
+                   && (!hasCpu || snapshot.CpuTempC!.Value <= Limit(config.AutoMaxFanCpuRecoveryTempC, SmartFanMaxRecoveryTempC))
+                   && (!hasActiveGpu || snapshot.GpuTempC!.Value <= Limit(config.AutoMaxFanGpuRecoveryTempC, SmartFanMaxRecoveryTempC));
 
         if (!_maxFanActive)
         {
@@ -140,11 +149,45 @@ public sealed class ThermalGuardEngine
         return _maxFanActive;
     }
 
+    private int EvaluateSmartFan(TelemetrySnapshot snapshot, AppConfig config, bool maxFan, DateTimeOffset now)
+    {
+        if (!config.EnableSmartFan)
+        {
+            _smartFan.Reset();
+            return 0;
+        }
+
+        if (maxFan)
+        {
+            _smartFan.ResumeFromTop(now);
+            return _smartFan.Level;
+        }
+
+        if (snapshot.CpuTempC is not { } temp)
+        {
+            // Hold through a brief dropout, but never steer the fans without a CPU temperature.
+            if (snapshot.SensorHealth != SensorHealth.Degraded)
+            {
+                _smartFan.Reset();
+            }
+
+            return _smartFan.Level;
+        }
+
+        if (snapshot.GpuState == GpuState.Active && snapshot.GpuTempC is { } gpuTemp)
+        {
+            temp = Math.Max(temp, gpuTemp);
+        }
+
+        return _smartFan.Update(temp, snapshot.CpuPackagePowerW, now);
+    }
+
     public GuardDecision Evaluate(TelemetrySnapshot snapshot, AppConfig config)
     {
         var now = snapshot.Timestamp;
         bool batteryCoolCap = config.CapBoostOnBattery && !snapshot.IsOnAcPower;
         bool shouldEnableMaxFan = EvaluateAutoMaxFan(snapshot, config, now);
+        int smartFanLevel = EvaluateSmartFan(snapshot, config, shouldEnableMaxFan, now);
 
         // 0) Low-battery S4 protection (prevents sudden power loss if left unattended on battery)
         bool lowBatteryTriggered = !snapshot.IsOnAcPower
@@ -210,7 +253,8 @@ public sealed class ThermalGuardEngine
                             EmergencyReason.LowBatteryGuard => $"DÜŞÜK PİL (%{snapshot.BatteryPercent}): Güvenli Hibernate (S4) başlatılıyor.",
                             _ => "UNUTULAN KAPAK KORUMASI: Boşta kalma süresi doldu — Hibernate (S4) başlatılıyor."
                         },
-                        ShouldEnableMaxFan: shouldEnableMaxFan
+                        ShouldEnableMaxFan: shouldEnableMaxFan,
+                        SmartFanLevel: smartFanLevel
                     );
                 }
 
@@ -227,7 +271,8 @@ public sealed class ThermalGuardEngine
                         EmergencyReason.LowBatteryGuard => $"DÜŞÜK PİL (%{snapshot.BatteryPercent}): {remaining} sn içinde Hibernate (S4).",
                         _ => $"BOŞTA KALMA KORUMASI: {remaining} sn içinde Hibernate (S4)."
                     },
-                    ShouldEnableMaxFan: shouldEnableMaxFan
+                    ShouldEnableMaxFan: shouldEnableMaxFan,
+                    SmartFanLevel: smartFanLevel
                 );
             }
         }
@@ -245,7 +290,8 @@ public sealed class ThermalGuardEngine
                 ShouldShowEmergencyCountdown: true,
                 ShouldHibernateNow: false,
                 StatusMessage: $"Düşük pil (%{snapshot.BatteryPercent} ≤ %{config.LowBatteryHibernatePercent}) — {config.EmergencyCountdownSeconds} sn içinde Hibernate (S4).",
-                ShouldEnableMaxFan: shouldEnableMaxFan
+                ShouldEnableMaxFan: shouldEnableMaxFan,
+                SmartFanLevel: smartFanLevel
             );
         }
 
@@ -261,7 +307,8 @@ public sealed class ThermalGuardEngine
                 ShouldShowEmergencyCountdown: true,
                 ShouldHibernateNow: false,
                 StatusMessage: $"Boşta kalma eşiği aşıldı — {config.EmergencyCountdownSeconds} sn içinde Hibernate (S4).",
-                ShouldEnableMaxFan: shouldEnableMaxFan
+                ShouldEnableMaxFan: shouldEnableMaxFan,
+                SmartFanLevel: smartFanLevel
             );
         }
 
@@ -279,7 +326,8 @@ public sealed class ThermalGuardEngine
                 ShouldShowEmergencyCountdown: false,
                 ShouldHibernateNow: false,
                 StatusMessage: snapshot.DiagnosticNote ?? "CPU sıcaklık sensörü okunamıyor.",
-                ShouldEnableMaxFan: shouldEnableMaxFan
+                ShouldEnableMaxFan: shouldEnableMaxFan,
+                SmartFanLevel: smartFanLevel
             );
         }
 
@@ -301,7 +349,8 @@ public sealed class ThermalGuardEngine
                     ShouldShowEmergencyCountdown: true,
                     ShouldHibernateNow: false,
                     StatusMessage: $"ACİL SICAKLIK ({temp:F1}°C ≥ {config.EmergencyTempC:F0}°C): {config.EmergencyCountdownSeconds} sn geri sayım başladı.",
-                    ShouldEnableMaxFan: shouldEnableMaxFan
+                    ShouldEnableMaxFan: shouldEnableMaxFan,
+                    SmartFanLevel: smartFanLevel
                 );
             }
         }
@@ -444,7 +493,8 @@ public sealed class ThermalGuardEngine
             ShouldShowEmergencyCountdown: false,
             ShouldHibernateNow: false,
             StatusMessage: message,
-            ShouldEnableMaxFan: shouldEnableMaxFan
+            ShouldEnableMaxFan: shouldEnableMaxFan,
+            SmartFanLevel: smartFanLevel
         );
     }
 }
