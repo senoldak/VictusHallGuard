@@ -29,7 +29,7 @@ You need Windows 11 x64, the [.NET 8 Desktop Runtime](https://dotnet.microsoft.c
 
 Closing the window leaves the app running in the tray. To quit, right-click the tray icon and choose **Çıkış**.
 
-> The battery page and charge limit are newer than release v2.3.1. Until the next release, [build from source](#build-from-source) to get them.
+> The battery page, charge limit, and the widget's background list are newer than release v2.3.1. Until the next release, [build from source](#build-from-source) to get them.
 
 ## What it does
 
@@ -70,10 +70,18 @@ On battery, the app also turns off CPU boost to reduce heat and power use. You c
 ### Everyday use
 
 - The tray icon shows the current CPU temperature.
-- A small floating widget can stay on top of other windows.
+- A small floating widget can stay on top of other windows. It is see-through until you point at it or a warning appears.
+- The widget counts apps that keep running after you close their window, such as WhatsApp, and local servers such as `node :3000`. Click the count to see their RAM use and end them with **✕**.
 - The main page lists the three programs using the most CPU and can close some of them.
 - A warning appears if the GPU stays hot while idle, or if the battery drains fast while the CPU is quiet.
 - `Ctrl+Alt+H` hibernates after 5 seconds. `Ctrl+Alt+M` turns off the screen.
+
+About the widget's background list:
+
+- **✕** ends the program at once, including anything it started, so a server loses unsaved state.
+- An app appears after the widget has seen its window once, about 10 seconds after the window closes. Right-click an app and choose **Bunu Gösterme** to hide it.
+- **Uygulamaları kapat** closes the apps but not the servers.
+- Windows can start WhatsApp again to deliver a notification. It then returns to the list.
 
 ## Changes to your laptop
 

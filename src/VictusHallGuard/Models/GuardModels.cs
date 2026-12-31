@@ -91,6 +91,11 @@ public sealed class AppConfig
     public double? WidgetLeft { get; set; }
     public double? WidgetTop { get; set; }
 
+    /// <summary>Apps that have shown a window, so they are recognized when they later run without one.</summary>
+    public List<string> SeenWindowApps { get; set; } = [];
+    /// <summary>Apps the user removed from the widget's background list.</summary>
+    public List<string> HiddenBackgroundApps { get; set; } = [];
+
     public static string ConfigDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VictusHallGuard");
 
@@ -156,6 +161,9 @@ public sealed class AppConfig
         AutoMaxFanGpuRecoveryTempC = Math.Clamp(AutoMaxFanGpuRecoveryTempC, 50, AutoMaxFanGpuTriggerTempC - 4);
         AutoMaxFanTriggerSeconds = Math.Clamp(AutoMaxFanTriggerSeconds, 2, 60);
         AutoMaxFanRecoverySeconds = Math.Clamp(AutoMaxFanRecoverySeconds, 5, 120);
+
+        SeenWindowApps = (SeenWindowApps ?? []).TakeLast(500).ToList();
+        HiddenBackgroundApps ??= [];
     }
 }
 

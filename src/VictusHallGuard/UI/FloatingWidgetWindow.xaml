@@ -9,13 +9,17 @@
         ShowInTaskbar="False"
         Topmost="True"
         SizeToContent="WidthAndHeight"
+        SizeChanged="Window_SizeChanged"
+        MouseEnter="Window_MouseEnterOrLeave"
+        MouseLeave="Window_MouseEnterOrLeave"
         FontFamily="{StaticResource FontUi}"
         MouseLeftButtonDown="Window_MouseLeftButtonDown">
 
     <Window.ContextMenu>
-        <ContextMenu>
+        <ContextMenu Opened="Menu_OpenedOrClosed" Closed="Menu_OpenedOrClosed">
             <MenuItem Header="Paneli Aç" Click="OpenMain_Click"/>
             <MenuItem x:Name="TopmostMenuItem" Header="Her Zaman Üstte" IsCheckable="True" IsChecked="True" Click="ToggleTopmost_Click"/>
+            <MenuItem x:Name="RestoreHiddenMenuItem" Header="Listede Gizlenenleri Geri Getir" Visibility="Collapsed" Click="RestoreHidden_Click"/>
             <Separator/>
             <MenuItem Header="Çantaya Koy (Hibernate S4)" Click="Hibernate_Click"/>
             <MenuItem Header="Widget'ı Gizle" Click="HideWidget_Click"/>
@@ -24,6 +28,7 @@
 
     <Border x:Name="ShellBorder"
             Background="#EB111419"
+            Opacity="0.4"
             BorderBrush="#2A303B"
             BorderThickness="1"
             CornerRadius="8"
@@ -45,6 +50,67 @@
             <TextBlock x:Name="GpuTempText" Text="UYKU" FontFamily="{StaticResource FontMono}" FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource SwissCobalt}" VerticalAlignment="Center"/>
 
             <Rectangle Width="1" Height="15" Fill="#2A303B" VerticalAlignment="Center" Margin="10,0,6,0"/>
+
+            <!-- Apps and local servers left running in the background -->
+            <Button x:Name="BackgroundBtn"
+                    Height="24"
+                    Margin="0,0,2,0"
+                    Visibility="Collapsed"
+                    ToolTip="Arkada açık kalanlar"
+                    Cursor="Hand"
+                    Click="Background_Click">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="6,0">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Data="M0,2.5 H9 V10 H0 Z M3,2.5 V0 H12 V7.5 H9" Stroke="#7A8394" StrokeThickness="1.3"
+                                      VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                <ContentPresenter VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1F242C"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+                <TextBlock x:Name="BackgroundCountText" FontFamily="{StaticResource FontMono}" FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource InkBody}"/>
+            </Button>
+
+            <Popup x:Name="BackgroundPopup"
+                   PlacementTarget="{Binding ElementName=ShellBorder}"
+                   Placement="Bottom"
+                   VerticalOffset="4"
+                   AllowsTransparency="True"
+                   StaysOpen="False"
+                   Closed="BackgroundPopup_Closed">
+                <Border Background="#F7111419"
+                        BorderBrush="#2A303B"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="11,9,7,9"
+                        Width="{Binding ActualWidth, ElementName=ShellBorder}"
+                        Cursor="Arrow"
+                        TextElement.FontFamily="{StaticResource FontUi}"
+                        MouseLeftButtonDown="Popup_MouseLeftButtonDown">
+                    <StackPanel>
+                        <ScrollViewer MaxHeight="340" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="BackgroundList"/>
+                        </ScrollViewer>
+                        <Button x:Name="CloseAllBtn"
+                                Content="Uygulamaları kapat"
+                                Style="{StaticResource PaperButton}"
+                                Margin="0,8,4,0"
+                                Click="CloseAll_Click"/>
+                        <TextBlock x:Name="BackgroundStatusText"
+                                   FontSize="11"
+                                   Foreground="{StaticResource InkMuted}"
+                                   TextWrapping="Wrap"
+                                   Margin="0,8,4,0"/>
+                    </StackPanel>
+                </Border>
+            </Popup>
 
             <!-- Quick Safe Hibernate Action (5s cancellable countdown) -->
             <Button x:Name="HibernateBtn"

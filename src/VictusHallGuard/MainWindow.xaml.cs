@@ -30,6 +30,7 @@ public partial class MainWindow : Window
     private readonly JsonlEventLogger _logger;
     private readonly SessionStats _sessionStats = new();
     private readonly TopCpuProcessService _topCpu = new();
+    private readonly BackgroundAppService _backgroundApps = new();
     private readonly GpuWakeAuditService _gpuWakeAudit = new();
     private readonly SystemIntegrationService _integration = new();
     private readonly GlobalHotkeyService _hotkeys;
@@ -48,6 +49,8 @@ public partial class MainWindow : Window
     private bool _isExiting;
     private bool _countdownOpen;
     private bool _chargeLimitFaulted;
+    private bool _backgroundScanRunning;
+    private bool _backgroundScanFaulted;
     private System.Drawing.Color? _lastTrayColor;
     private int? _lastTrayRoundedTemp;
 
@@ -233,6 +236,8 @@ public partial class MainWindow : Window
             // A drawing error must not skip the emergency handling below.
             app.HandleUiError(ex);
         }
+
+        _ = RefreshBackgroundAppsAsync();
 
         if (decision.ShouldShowEmergencyCountdown && !_countdownOpen)
         {
@@ -933,7 +938,21 @@ public partial class MainWindow : Window
                         _config.WidgetLeft = left;
                         _config.WidgetTop = top;
                         _config.Save();
-                    });
+                    },
+                    background: new BackgroundListActions(
+                        Close: CloseBackgroundItemsAsync,
+                        HideApp: key =>
+                        {
+                            _config.HiddenBackgroundApps.Add(key);
+                            _config.Save();
+                            _ = RefreshBackgroundAppsAsync();
+                        },
+                        RestoreHidden: () =>
+                        {
+                            _config.HiddenBackgroundApps.Clear();
+                            _config.Save();
+                            _ = RefreshBackgroundAppsAsync();
+                        }));
             }
 
             _floatingWidget.Show();
@@ -942,6 +961,58 @@ public partial class MainWindow : Window
         {
             _floatingWidget?.Hide();
         }
+    }
+
+    /// <summary>Scans off the UI thread, so a slow scan can never delay thermal protection.</summary>
+    private async Task RefreshBackgroundAppsAsync()
+    {
+        if (_backgroundScanRunning || _backgroundScanFaulted || _floatingWidget is not { IsVisible: true })
+        {
+            return;
+        }
+
+        _backgroundScanRunning = true;
+        try
+        {
+            var seen = _config.SeenWindowApps.ToHashSet();
+            var scan = await Task.Run(() => _backgroundApps.Scan(seen, DateTimeOffset.UtcNow));
+            if (_isExiting) return;
+
+            if (scan.LearnedKeys.Count > 0)
+            {
+                _config.SeenWindowApps.AddRange(scan.LearnedKeys);
+                _config.Save();
+            }
+
+            var visible = scan.Items.Where(i => i.AppKey is null || !_config.HiddenBackgroundApps.Contains(i.AppKey)).ToList();
+            _floatingWidget?.UpdateBackgroundItems(visible, _config.HiddenBackgroundApps.Count > 0);
+        }
+        catch (Exception ex)
+        {
+            // This list is a convenience: turn it off rather than let it disturb the guard.
+            _backgroundScanFaulted = true;
+            AppendEvent("WARN", "Process", $"Arka plan listesi durduruldu: {ex.Message}", _lastCpuTemp, null, null, _engine.CurrentState);
+        }
+        finally
+        {
+            _backgroundScanRunning = false;
+        }
+    }
+
+    private async Task<string> CloseBackgroundItemsAsync(IReadOnlyList<BackgroundItem> items)
+    {
+        var messages = new List<string>();
+        foreach (var item in items)
+        {
+            var (ok, message) = await Task.Run(() => (BackgroundAppService.Close(item, out string text), text));
+            if (_isExiting) return "";
+            if (ok) message += $" {item.MemoryBytes / (1024 * 1024)} MB kullanıyordu.";
+            AppendEvent(ok ? "WARN" : "INFO", "Process", message, _lastCpuTemp, null, null, _engine.CurrentState);
+            messages.Add(message);
+        }
+
+        await RefreshBackgroundAppsAsync();
+        return string.Join(Environment.NewLine, messages);
     }
 
     private void TriggerQuickHotkeyHibernate()
