@@ -29,8 +29,6 @@ You need Windows 11 x64, the [.NET 8 Desktop Runtime](https://dotnet.microsoft.c
 
 Closing the window leaves the app running in the tray. To quit, right-click the tray icon and choose **Çıkış**.
 
-> The battery page, charge limit, and the widget's background list are newer than release v2.3.1. Until the next release, [build from source](#build-from-source) to get them.
-
 ## What it does
 
 ### Overheating
